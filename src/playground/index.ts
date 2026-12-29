@@ -1,6 +1,6 @@
 // Playground page — paste any text and format it on the fly.
 
-import { setupPage, copyText, injectStyles } from '../ui/common';
+import { setupPage, copyText, injectStyles, confirmDialog } from '../ui/common';
 import { enableSmartSelection } from '../ui/selection';
 import { attachTextareaHighlight } from '../ui/textarea-highlight';
 import { t, isZh } from '../ui/i18n';
@@ -86,6 +86,7 @@ let outputHeader!: HTMLElement;
 let chips!: HTMLElement;
 let chipsTrack: HTMLElement | null = null;
 let copyBtn!: HTMLButtonElement;
+let clearBtn!: HTMLButtonElement;
 let split!: HTMLElement;
 let inputScroll!: HTMLElement;
 let currentMode: Mode = 'json';
@@ -190,6 +191,9 @@ function buildSettings(): void {
   settingsBtn.className = 'fv-pg-chip fv-pg-settings-btn';
   settingsBtn.innerHTML = GEAR_SVG;
   settingsBtn.title = t('功能管理', 'Manage modules');
+  settingsBtn.setAttribute('aria-label', t('功能管理', 'Manage modules'));
+  settingsBtn.setAttribute('aria-haspopup', 'true');
+  settingsBtn.setAttribute('aria-expanded', 'false');
   settingsBtn.addEventListener('click', (e) => {
     e.stopPropagation();             // don't let the document handler close it straight away
     toggleSettings();
@@ -206,6 +210,13 @@ function buildSettings(): void {
   list.className = 'fv-pg-settings-list';
   settingsPanel.appendChild(list);
   wireSettingsList(list);
+  const foot = document.createElement('div');
+  foot.className = 'fv-pg-settings-foot';
+  foot.textContent = t(
+    '把扩展固定到工具栏，下次一键打开。',
+    'Pin the extension to your toolbar for quick access next time.',
+  );
+  settingsPanel.appendChild(foot);
   document.body.appendChild(settingsPanel);
 
   // Close on outside click (the gear stops propagation, so it toggles instead).
@@ -215,7 +226,10 @@ function buildSettings(): void {
     closeSettings();
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && settingsPanel && settingsPanel.style.display !== 'none') closeSettings();
+    if (e.key === 'Escape' && settingsPanel && settingsPanel.style.display !== 'none') {
+      closeSettings();
+      settingsBtn?.focus();
+    }
   });
 }
 
@@ -234,10 +248,13 @@ function openSettings(): void {
   settingsPanel.classList.remove('fv-overlay-in');
   void settingsPanel.offsetWidth; // restart the entrance animation
   settingsPanel.classList.add('fv-overlay-in');
+  settingsBtn.setAttribute('aria-expanded', 'true');
+  settingsPanel.querySelector<HTMLInputElement>('.fv-pg-settings-list input')?.focus({ preventScroll: true });
 }
 
 function closeSettings(): void {
   if (settingsPanel) settingsPanel.style.display = 'none';
+  settingsBtn?.setAttribute('aria-expanded', 'false');
 }
 
 function renderSettingsList(): void {
@@ -266,6 +283,7 @@ function renderSettingsList(): void {
     const input = document.createElement('input');
     input.type = 'checkbox';
     input.checked = !disabledSet.has(key);
+    input.setAttribute('aria-label', isZh() ? label.zh : label.en);
     const track = document.createElement('span');
     track.className = 'fv-pg-toggle-track';
     sw.append(input, track);
@@ -354,6 +372,9 @@ async function persistFeatures(): Promise<void> {
   }
 
   build();
+  // Keep copy/clear affordances accurate for every editor (memo/markdown title
+  // bars, diff panes, single-input textareas) without wiring each listener.
+  document.addEventListener('input', () => updateCopyBtnState());
 
   // Restore the saved input for the *current* format only; others stay parked
   // in state.inputs and will load when the user switches to them.
@@ -438,7 +459,6 @@ const ICONS = {
   clear:    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h10"/><path d="M5 5V3a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/><path d="M5 5l1 9a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1l1-9"/></svg>',
   fontSize: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14 L8 3 L13 14"/><line x1="5" y1="10" x2="11" y2="10"/></svg>',
   repo:     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11 8v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h4"/><polyline points="9 3 13 3 13 7"/><line x1="13" y1="3" x2="7" y2="9"/></svg>',
-  pin:      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1l2 4 4 1-3 3 1 4-4-2-4 2 1-4-3-3 4-1 2-4z"/></svg>',
   maximize: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3"/></svg>',
   minimize: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v3H3M10 3v3h3M6 13v-3H3M10 13v-3h3"/></svg>',
 };
@@ -448,6 +468,7 @@ function iconBtn(svg: string, tip: string): HTMLButtonElement {
   b.className = 'fv-btn';
   b.innerHTML = svg;
   b.dataset.tip = tip;
+  b.setAttribute('aria-label', tip);
   return b;
 }
 
@@ -555,8 +576,8 @@ function build(): void {
     });
   });
 
-  const clearBtn = iconBtn(ICONS.clear, t('清空当前内容', 'Clear current content'));
-  clearBtn.addEventListener('click', () => {
+  clearBtn = iconBtn(ICONS.clear, t('清空当前内容', 'Clear current content'));
+  clearBtn.addEventListener('click', async () => {
     // Confirm before clearing — the action is destructive and the saved draft
     // is overwritten on the next debounced flush, so it can't be undone.
     const msg = currentMode === 'memo'
@@ -566,7 +587,10 @@ function build(): void {
         : currentMode === 'diff'
           ? t('确定清空两侧对比文本吗?', 'Clear both sides of the comparison?')
           : t('确定清空当前输入内容吗?', 'Clear the current input?');
-    if (!window.confirm(msg)) return;
+    if (!(await confirmDialog(msg, {
+      confirmText: t('清空', 'Clear'),
+      danger: true,
+    }))) return;
     if (currentMode === 'memo') {
       const f = currentMemo();
       if (f && memoTitleEl && memoBodyEl) {
@@ -604,20 +628,15 @@ function build(): void {
       input.focus();
     }
     scheduleSave();
+    updateCopyBtnState();
   });
 
   const fontBtn  = iconBtn(ICONS.fontSize, fontSizeTip(getStoredFontSize()));
   fontBtn.addEventListener('click', () => {
     const next = cycleFontSize();
     fontBtn.dataset.tip = fontSizeTip(next);
+    fontBtn.setAttribute('aria-label', fontSizeTip(next));
   });
-
-  // Hover-only informational button — the tooltip carries the actual message.
-  const pinBtn = iconBtn(ICONS.pin, t(
-    '把扩展固定到工具栏,下次一键打开 (★ 收藏本页也行)',
-    'Pin the extension to your toolbar for quick access (or bookmark this page)',
-  ));
-  pinBtn.classList.add('fv-tip-wide');
 
   const repoBtn  = iconBtn(ICONS.repo, t('查看源码', 'View source'));
   repoBtn.addEventListener('click', () => {
@@ -627,7 +646,7 @@ function build(): void {
   const divider = document.createElement('div');
   divider.className = 'fv-divider';
 
-  right.append(copyBtn, clearBtn, divider, fontBtn, divider.cloneNode() as HTMLElement, pinBtn, repoBtn);
+  right.append(copyBtn, clearBtn, divider, fontBtn, divider.cloneNode() as HTMLElement, repoBtn);
 
   toolbar.append(left, right);
   document.body.append(toolbar);
@@ -1058,22 +1077,35 @@ let trAbort: AbortController | null = null;
 
 function currentOutputText(): string | null { return lastResultText; }
 
-// Enable/disable the copy button based on whether there is anything to copy
-// in the current mode. Called after every mode switch and format run.
+// Enable/disable copy + clear based on whether there is anything to act on in
+// the current mode. Called after every mode switch, format run and text input.
 function updateCopyBtnState(): void {
   if (!copyBtn) return;
   let hasContent: boolean;
+  let hasClearable: boolean;
   if (currentMode === 'memo') {
     hasContent = !!currentMemo()?.content;
+    hasClearable = !!currentMemo() && !!(currentMemo()!.title || currentMemo()!.content);
   } else if (currentMode === 'markdown') {
     hasContent = !!currentMd()?.content;
+    hasClearable = !!currentMd() && !!(currentMd()!.title || currentMd()!.content);
   } else if (currentMode === 'diff') {
     hasContent = false; // diff has no single "result" to copy
+    hasClearable = !!(diffLeft?.value || diffRight?.value);
   } else {
     hasContent = lastResultText != null && lastResultText !== '';
+    hasClearable = input.value !== '';
   }
   copyBtn.disabled = !hasContent;
-  copyBtn.dataset.tip = hasContent ? t('复制结果', 'Copy result') : t('无内容可复制', 'Nothing to copy');
+  const copyTip = hasContent ? t('复制结果', 'Copy result') : t('无内容可复制', 'Nothing to copy');
+  copyBtn.dataset.tip = copyTip;
+  copyBtn.setAttribute('aria-label', copyTip);
+  if (clearBtn) {
+    clearBtn.disabled = !hasClearable;
+    const clearTip = hasClearable ? t('清空当前内容', 'Clear current content') : t('无内容可清空', 'Nothing to clear');
+    clearBtn.dataset.tip = clearTip;
+    clearBtn.setAttribute('aria-label', clearTip);
+  }
 }
 
 function runFormat(skipExpensive?: boolean): void {
@@ -1088,6 +1120,7 @@ function runFormat(skipExpensive?: boolean): void {
 
   if (!raw.trim()) {
     showEmptyOutput();
+    updateCopyBtnState();
     return;
   }
 
@@ -1105,6 +1138,7 @@ function runFormat(skipExpensive?: boolean): void {
   if (currentMode === 'qr') {
     output.innerHTML = '';
     try { renderQr(raw); } catch (e) { renderErrorPlaceholder(t('二维码生成失败', 'QR generation failed'), (e as Error).message); }
+    updateCopyBtnState();
     return;
   }
 
@@ -1957,9 +1991,12 @@ function renderMemoList(): void {
     del.type = 'button';
     del.setAttribute('aria-label', t('删除', 'Delete'));
     del.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h10"/><path d="M5 5V3.5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1V5"/><path d="M5 5l.7 8a1 1 0 0 0 1 1h2.6a1 1 0 0 0 1-1L11 5"/><path d="M7 8v3M9 8v3"/></svg>';
-    del.addEventListener('click', (e) => {
+    del.addEventListener('click', async (e) => {
       e.stopPropagation();
-      if (!window.confirm(t('确定删除此备忘录？', 'Delete this memo?'))) return;
+      if (!(await confirmDialog(t('确定删除此备忘录？', 'Delete this memo?'), {
+        confirmText: t('删除', 'Delete'),
+        danger: true,
+      }))) return;
       deleteMemo(f.id);
     });
     item.appendChild(del);
@@ -2016,6 +2053,7 @@ function loadMemoIntoEditor(f: MemoFile): void {
   memoTitleEl.value = f.title;
   memoBodyEl.value = f.content;
   updateMemoEditorIcon(f);
+  updateCopyBtnState();
 }
 
 // C4: reload memo data from storage — used for cross-tab live sync. Reads
@@ -2309,7 +2347,7 @@ function buildMemoShell(): void {
   bodyTa.className = 'fv-memo-body';
   bodyTa.spellcheck = false;
   bodyTa.placeholder = t('在此输入备忘内容…', 'Type your notes here…');
-  bodyTa.addEventListener('input', () => { saveMemo(); });
+  bodyTa.addEventListener('input', () => { flushEditorToMemo(); saveMemo(); });
   // Tab / Shift+Tab indentation (same behaviour as the main input pane).
   bodyTa.addEventListener('keydown', (e) => {
     if (e.key !== 'Tab') return;
@@ -2477,6 +2515,7 @@ function loadMdIntoEditor(f: MdFile): void {
   mdTitleEl.value = f.title;
   mdEditEl.value = f.content;
   renderMdPreview();
+  updateCopyBtnState();
 }
 
 function renderMdList(): void {
@@ -2503,9 +2542,12 @@ function renderMdList(): void {
     del.type = 'button';
     del.setAttribute('aria-label', t('删除', 'Delete'));
     del.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h10"/><path d="M5 5V3.5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1V5"/><path d="M5 5l.7 8a1 1 0 0 0 1 1h2.6a1 1 0 0 0 1-1L11 5"/></svg>';
-    del.addEventListener('click', (e) => {
+    del.addEventListener('click', async (e) => {
       e.stopPropagation();
-      if (!window.confirm(t('确定删除此文档？', 'Delete this document?'))) return;
+      if (!(await confirmDialog(t('确定删除此文档？', 'Delete this document?'), {
+        confirmText: t('删除', 'Delete'),
+        danger: true,
+      }))) return;
       deleteMd(f.id);
     });
     item.appendChild(del);

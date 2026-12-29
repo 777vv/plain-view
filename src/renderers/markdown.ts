@@ -9,12 +9,26 @@ let contentEl: HTMLElement | null = null;
 let currentRaw = '';
 let currentFilename = '';
 let dragLineEl: HTMLElement | null = null;
-let mdOutlineW = 240;
+let mdOutlinePct = 15;
 let mdOutlineCollapsed = false;
+let mdOutlineEmpty = false;
+let outlinePrefExplicit = false;
+let rawView = false;
+let toolbarSetRaw: ((isRaw: boolean) => void) | null = null;
+let outlineScrollBound = false;
+let outlineActiveFrame = 0;
+const NARROW_OUTLINE_QUERY = '(max-width: 960px)';
 const OUTLINE_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="4" x2="13" y2="4"/><line x1="3" y1="8" x2="13" y2="8"/><line x1="3" y1="12" x2="13" y2="12"/></svg>';
-const OUTLINE_W_KEY = 'fv_md_outline_w';
+const OUTLINE_PCT_KEY = 'fv_md_outline_pct';
 const OUTLINE_COLLAPSED_KEY = 'fv_md_outline_collapsed';
-const OUTLINE_MIN = 160, OUTLINE_MAX = 480, OUTLINE_RAIL = 38;
+const OUTLINE_DEFAULT_PCT = 15;
+// Keep the drag range compatible with the 75% article column: above 22% the
+// outline + column would exceed the viewport once the drag preference is saved.
+const OUTLINE_MIN_PCT = 12, OUTLINE_MAX_PCT = 22;
+const OUTLINE_RAIL_PCT = 2;
+// The article column is a % of the viewport: 75% when the outline is open,
+// 88% when it is collapsed (the outline occupies 15% / 2% respectively).
+const CONTENT_PCT_OPEN = 75, CONTENT_PCT_COLLAPSED = 88;
 
 export function render(raw: string): void {
   currentRaw = raw;
@@ -48,6 +62,7 @@ export function render(raw: string): void {
   outlineToggle.className = 'fv-btn fv-md-outline-toggle';
   outlineToggle.dataset.tip = t('收起大纲', 'Collapse outline');
   outlineToggle.setAttribute('aria-label', t('大纲', 'Outline'));
+  outlineToggle.setAttribute('aria-expanded', 'true');
   outlineToggle.innerHTML = OUTLINE_ICON;
   outlineToggle.addEventListener('click', () => setOutlineCollapsed(!mdOutlineCollapsed));
   outlineHeader.appendChild(outlineToggle);
@@ -67,20 +82,41 @@ export function render(raw: string): void {
   content.append(outlineWrap, mdRoot, rawDiv);
   document.body.appendChild(dragLine);
 
-  // Restore saved width / collapsed state, then apply.
-  mdOutlineW = Number(localStorage.getItem(OUTLINE_W_KEY)) || 240;
-  setOutlineCollapsed(localStorage.getItem(OUTLINE_COLLAPSED_KEY) === '1', true);
+  rawView = false;
+  toolbarSetRaw = null;
+  mdOutlineEmpty = false;
+
+  // Restore saved width / collapsed state. Auto-collapse on narrow screens only
+  // when the user has never made an explicit choice, so we never silently
+  // overwrite an explicit preference.
+  const storedPct = Number(localStorage.getItem(OUTLINE_PCT_KEY));
+  mdOutlinePct = Number.isFinite(storedPct) && storedPct > 0
+    ? Math.min(OUTLINE_MAX_PCT, Math.max(OUTLINE_MIN_PCT, storedPct))
+    : OUTLINE_DEFAULT_PCT;
+  const storedCollapsed = localStorage.getItem(OUTLINE_COLLAPSED_KEY);
+  outlinePrefExplicit = storedCollapsed !== null;
+  mdOutlineCollapsed = storedCollapsed === '1';
+  const narrowQuery = window.matchMedia(NARROW_OUTLINE_QUERY);
+  if (!outlinePrefExplicit && narrowQuery.matches) mdOutlineCollapsed = true;
+  narrowQuery.addEventListener('change', (ev) => {
+    if (outlinePrefExplicit) return;
+    setOutlineCollapsed(ev.matches, true);
+  });
+  setOutlineCollapsed(mdOutlineCollapsed, true);
 
   renderInto(raw);
 
-  const { toolbar } = createToolbar('MD', currentFilename, raw, {
+  const { toolbar, setRaw } = createToolbar('MD', currentFilename, raw, {
     onRaw: (isRaw) => {
+      rawView = isRaw;
       if (mdRoot) mdRoot.style.display = isRaw ? 'none' : '';
       if (rawDiv) rawDiv.style.display = isRaw ? '' : 'none';
-      if (outlineWrapEl) outlineWrapEl.style.display = isRaw ? 'none' : '';
+      applyOutlineWidth();
+      if (!isRaw) scheduleOutlineActive();
     },
     onCopy: () => { copyText(currentRaw); },
   });
+  toolbarSetRaw = setRaw;
 
   addOpenButton(toolbar);
   addHistoryButton(toolbar);
@@ -102,7 +138,9 @@ function loadContent(raw: string, filename: string): void {
   if (fn) fn.textContent = filename;
   const meta = document.querySelector('.fv-meta');
   if (meta) meta.textContent = metaText(raw);
-  // Opening a new file shows the rendered view, not raw.
+  // Opening a new file always shows the rendered view, not raw. Resetting via
+  // the toolbar also runs the raw callback, which restores the outline layout.
+  toolbarSetRaw?.(false);
   if (mdRoot) mdRoot.style.display = '';
   if (rawDiv) rawDiv.style.display = 'none';
 }
@@ -110,11 +148,13 @@ function loadContent(raw: string, filename: string): void {
 function renderInto(raw: string): void {
   if (!mdRoot || !rawDiv) return;
   mdRoot.innerHTML = mdToHtml(raw);
-  // Make internal links work
+  // Make internal links work. a.hash may be percent-encoded (e.g. GitHub-style
+  // anchors containing CJK), while the heading id is the decoded text.
   mdRoot.querySelectorAll('a[href^="#"]').forEach((a) => {
     (a as HTMLAnchorElement).addEventListener('click', (e) => {
       e.preventDefault();
-      const id = (a as HTMLAnchorElement).hash.slice(1);
+      let id = (a as HTMLAnchorElement).hash.slice(1);
+      try { id = decodeURIComponent(id); } catch { /* keep raw hash */ }
       document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
     });
   });
@@ -130,6 +170,7 @@ function buildOutline(): void {
   if (!outline) return;
   outline.innerHTML = '';
   const heads = mdRoot.querySelectorAll('h1, h2, h3, h4, h5, h6');
+  mdOutlineEmpty = heads.length === 0;
   let n = 0;
   heads.forEach((h) => {
     const level = parseInt(h.tagName[1], 10);
@@ -140,12 +181,65 @@ function buildOutline(): void {
     a.textContent = h.textContent || '';
     a.href = '#' + h.id;
     a.title = h.textContent || '';
+    a.dataset.target = h.id;
     a.addEventListener('click', (e) => {
       e.preventDefault();
       document.getElementById(h.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
     outline.appendChild(a);
   });
+  applyOutlineWidth();
+  syncOutlineActive();
+  if (!outlineScrollBound) {
+    outlineScrollBound = true;
+    window.addEventListener('scroll', scheduleOutlineActive, { passive: true });
+    window.addEventListener('resize', scheduleOutlineActive);
+  }
+}
+
+function syncOutlineActive(): void {
+  if (!outlineWrapEl || !mdRoot || rawView) return;
+  const items = outlineWrapEl.querySelectorAll<HTMLAnchorElement>('.fv-md-outline-item');
+  if (items.length === 0) return;
+  const heads = Array.from(mdRoot.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6'));
+  if (heads.length === 0) return;
+  const threshold = 96; // fixed toolbar height + breathing room
+  let activeId = heads[0].id;
+  for (const h of heads) {
+    if (h.getBoundingClientRect().top <= threshold) activeId = h.id;
+    else break;
+  }
+  items.forEach((a) => {
+    const on = a.dataset.target === activeId;
+    a.classList.toggle('active', on);
+    if (on) a.setAttribute('aria-current', 'location');
+    else a.removeAttribute('aria-current');
+  });
+}
+
+function scheduleOutlineActive(): void {
+  if (outlineActiveFrame) return;
+  outlineActiveFrame = requestAnimationFrame(() => {
+    outlineActiveFrame = 0;
+    syncOutlineActive();
+  });
+}
+
+// Remember the heading currently being read so a column-width change (outline
+// collapse/expand, auto-collapse) does not jump the reader to another section.
+function captureScrollAnchor(): { el: HTMLElement; top: number } | null {
+  if (!mdRoot || rawView) return null;
+  const active = outlineWrapEl?.querySelector<HTMLAnchorElement>('.fv-md-outline-item.active');
+  const id = active?.dataset.target;
+  const el = (id ? document.getElementById(id) : null) ?? mdRoot.querySelector<HTMLElement>('[data-line]');
+  if (!el) return null;
+  return { el, top: el.getBoundingClientRect().top };
+}
+
+function restoreScrollAnchor(anchor: { el: HTMLElement; top: number } | null): void {
+  if (!anchor) return;
+  const delta = anchor.el.getBoundingClientRect().top - anchor.top;
+  if (Math.abs(delta) > 1) window.scrollBy(0, delta);
 }
 
 function metaText(raw: string): string {
@@ -274,27 +368,44 @@ function addHistoryButton(toolbar: HTMLElement): void {
   });
 }
 
-// Apply the current pane width + collapsed state to the DOM. Width goes to the
-// pane, the drag handle, and the content's left padding in lockstep.
+// Apply the current outline/column percentages + collapsed/raw/empty state.
+// Outline width, the drag handle, and the content's left padding move together;
+// the article column itself is 75% (open) or 88% (collapsed/no outline), centered
+// inside the remaining area so the default result is 15 / 5 / 75 / 5 (or
+// 2 / 5 / 88 / 5 when the outline is collapsed).
 function applyOutlineWidth(includeContent = true): void {
-  const w = mdOutlineCollapsed ? OUTLINE_RAIL : mdOutlineW;
-  if (outlineWrapEl) outlineWrapEl.style.width = w + 'px';
+  const showOutline = !rawView && !mdOutlineEmpty;
+  const outlinePct = mdOutlineCollapsed ? OUTLINE_RAIL_PCT : mdOutlinePct;
+  const contentPct = (mdOutlineCollapsed || mdOutlineEmpty) ? CONTENT_PCT_COLLAPSED : CONTENT_PCT_OPEN;
+  if (outlineWrapEl) {
+    outlineWrapEl.style.display = showOutline ? '' : 'none';
+    outlineWrapEl.style.width = outlinePct + 'vw';
+  }
   if (dragLineEl) {
-    dragLineEl.style.left = w + 'px';
-    dragLineEl.style.display = mdOutlineCollapsed ? 'none' : '';
+    dragLineEl.style.display = showOutline && !mdOutlineCollapsed ? '' : 'none';
+    dragLineEl.style.left = outlinePct + 'vw';
   }
   // content padding-left forces a costly reflow of the rendered document, so
   // during a drag we skip it (includeContent=false) and only align on release.
-  if (includeContent && contentEl) contentEl.style.paddingLeft = w + 'px';
+  if (includeContent && contentEl) contentEl.style.paddingLeft = showOutline ? outlinePct + 'vw' : '0px';
+  if (includeContent && mdRoot) mdRoot.style.width = contentPct + 'vw';
 }
 
 function setOutlineCollapsed(collapsed: boolean, skipSave = false): void {
+  const anchor = captureScrollAnchor();
   mdOutlineCollapsed = collapsed;
   outlineWrapEl?.classList.toggle('collapsed', collapsed);
   applyOutlineWidth();
+  restoreScrollAnchor(anchor);
   const btn = outlineWrapEl?.querySelector<HTMLButtonElement>('.fv-md-outline-toggle');
-  if (btn) btn.dataset.tip = collapsed ? t('展开大纲', 'Expand outline') : t('收起大纲', 'Collapse outline');
-  if (!skipSave) localStorage.setItem(OUTLINE_COLLAPSED_KEY, collapsed ? '1' : '0');
+  if (btn) {
+    btn.dataset.tip = collapsed ? t('展开大纲', 'Expand outline') : t('收起大纲', 'Collapse outline');
+    btn.setAttribute('aria-expanded', String(!collapsed));
+  }
+  if (!skipSave) {
+    localStorage.setItem(OUTLINE_COLLAPSED_KEY, collapsed ? '1' : '0');
+    outlinePrefExplicit = true;
+  }
 }
 
 // Drag the divider to resize the pane (only meaningful when expanded).
@@ -304,21 +415,21 @@ function startOutlineResize(e: MouseEvent): void {
   // rAF-throttle: mousemove fires faster than 60fps, but each applyOutlineWidth
   // reflows the (potentially long) document — coalescing to one apply per frame
   // keeps the drag smooth.
-  let nextW = mdOutlineW;
+  let nextPct = mdOutlinePct;
   let frame = 0;
   const onMove = (ev: MouseEvent): void => {
-    nextW = Math.max(OUTLINE_MIN, Math.min(OUTLINE_MAX, ev.clientX));
+    nextPct = Math.max(OUTLINE_MIN_PCT, Math.min(OUTLINE_MAX_PCT, (ev.clientX / window.innerWidth) * 100));
     if (frame) return;
-    frame = requestAnimationFrame(() => { frame = 0; mdOutlineW = nextW; applyOutlineWidth(false); });
+    frame = requestAnimationFrame(() => { frame = 0; mdOutlinePct = nextPct; applyOutlineWidth(false); });
   };
   const onUp = (): void => {
     document.removeEventListener('mousemove', onMove);
     document.removeEventListener('mouseup', onUp);
     document.body.classList.remove('md-resizing');
     if (frame) cancelAnimationFrame(frame);
-    mdOutlineW = nextW;
+    mdOutlinePct = nextPct;
     applyOutlineWidth();
-    localStorage.setItem(OUTLINE_W_KEY, String(mdOutlineW));
+    localStorage.setItem(OUTLINE_PCT_KEY, String(Math.round(mdOutlinePct * 10) / 10));
   };
   document.addEventListener('mousemove', onMove);
   document.addEventListener('mouseup', onUp);
@@ -361,6 +472,10 @@ async function removeFromHistory(item: MdHistItem): Promise<void> {
 // ── Basic Markdown → HTML converter ──────────────────────────
 
 export function mdToHtml(md: string): string {
+  return mdToHtmlInternal(md, new Set<string>());
+}
+
+function mdToHtmlInternal(md: string, usedIds: Set<string>): string {
   const lines = md.replace(/\r\n/g, '\n').split('\n');
   const out: string[] = [];
 
@@ -396,8 +511,8 @@ export function mdToHtml(md: string): string {
     if (hMatch) {
       const level = hMatch[1].length;
       const text  = inline(hMatch[2]);
-      const slug  = hMatch[2].toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-');
-      out.push(withLine(`<h${level} id="${slug}">${text}</h${level}>`, startLine));
+      const id    = uniqueHeadingId(hMatch[2], usedIds);
+      out.push(withLine(`<h${level} id="${id}">${text}</h${level}>`, startLine));
       i++; continue;
     }
 
@@ -416,7 +531,7 @@ export function mdToHtml(md: string): string {
       }
       // Recurse, then shift inner data-line values by the blockquote's source
       // offset so they reference the original line numbers.
-      const inner = mdToHtml(bqLines.join('\n'));
+      const inner = mdToHtmlInternal(bqLines.join('\n'), usedIds);
       const shifted = inner.replace(/data-line="(\d+)"/g, (_m, n: string) =>
         `data-line="${startLine + parseInt(n, 10)}"`);
       out.push(withLine(`<blockquote>${shifted}</blockquote>`, startLine));
@@ -435,7 +550,7 @@ export function mdToHtml(md: string): string {
     if (line.includes('|')) {
       const tableResult = parseTable(lines, i);
       if (tableResult) {
-        out.push(withLine(tableResult.html, startLine));
+        out.push(withLine(`<div class="fv-md-table-wrap">${tableResult.html}</div>`, startLine));
         i = tableResult.nextIndex;
         continue;
       }
@@ -461,35 +576,78 @@ export function mdToHtml(md: string): string {
   return out.join('\n');
 }
 
+function uniqueHeadingId(text: string, usedIds: Set<string>): string {
+  // Keep Unicode letters/numbers (so Chinese headings keep their anchors) and
+  // drop inline link/code syntax before slugifying. Duplicate headings get
+  // -1, -2, ... suffixes, matching the expectation of in-page anchors.
+  const plain = text
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/`([^`]*)`/g, '$1');
+  const base = plain
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\p{M}\s_-]/gu, '')
+    .replace(/\s+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'section';
+  let id = base;
+  let n = 1;
+  while (usedIds.has(id)) id = `${base}-${n++}`;
+  usedIds.add(id);
+  return id;
+}
+
 function parseList(lines: string[], start: number): { html: string; nextIndex: number } {
-  const isOrdered = /^\s*\d+\./.test(lines[start]);
-  const tag = isOrdered ? 'ol' : 'ul';
-  const items: string[] = [];
+  const first = lines[start].match(/^(\s*)([-*+]|\d+\.)\s+(.*)/);
+  if (!first) return { html: '', nextIndex: start };
+  const baseIndent = first[1].length;
+  const ordered = /^\d+\./.test(first[2]);
+  const tag = ordered ? 'ol' : 'ul';
+  const startNumber = ordered ? parseInt(first[2], 10) : 1;
+  const items: { text: string; children: string[] }[] = [];
   let i = start;
 
   while (i < lines.length) {
-    const m = lines[i].match(/^(\s*)([-*+]|\d+\.)\s+(.*)/);
-    if (!m) break;
-    items.push(m[3]);
-    i++;
-    // Continuation lines (indented)
-    while (i < lines.length && /^\s{2,}/.test(lines[i]) && !lines[i].match(/^(\s*)([-*+]|\d+\.)\s/)) {
-      items[items.length - 1] += '\n' + lines[i].trim();
-      i++;
+    const line = lines[i];
+    const m = line.match(/^(\s*)([-*+]|\d+\.)\s+(.*)/);
+    if (m) {
+      const indent = m[1].length;
+      const itemOrdered = /^\d+\./.test(m[2]);
+      if (indent < baseIndent) break;
+      if (indent === baseIndent) {
+        // A different list type at this level ends the current list; the outer
+        // parser will start a new <ol>/<ul> for it.
+        if (itemOrdered !== ordered) break;
+        items.push({ text: m[3], children: [] });
+        i++;
+        continue;
+      }
+      // Deeper marker: parse a nested list whose own base indent is this
+      // marker's indent, then attach it to the current item.
+      if (items.length === 0) break;
+      const nested = parseList(lines, i);
+      if (!nested.html) break;
+      items[items.length - 1].children.push(nested.html);
+      i = nested.nextIndex;
+      continue;
     }
+    const indentation = (line.match(/^\s*/)?.[0].length ?? 0);
+    if (items.length > 0 && line.trim() !== '' && indentation > baseIndent) {
+      // Indented continuation line of the current item.
+      items[items.length - 1].text += '\n' + line.trim();
+      i++;
+      continue;
+    }
+    break;
   }
 
-  const html = `<${tag}>${items.map((t) => {
-    // Handle task list items
-    const task = t.match(/^\[([ x])\]\s+(.*)/i);
-    if (task) {
-      const checked = task[1].toLowerCase() === 'x' ? ' checked' : '';
-      return `<li><input type="checkbox"${checked} disabled>${inline(task[2])}</li>`;
-    }
-    return `<li>${inline(t)}</li>`;
-  }).join('')}</${tag}>`;
-
-  return { html, nextIndex: i };
+  const body = items.map((item) => {
+    const task = item.text.match(/^\[([ x])\]\s+(.*)/i);
+    const inner = task
+      ? `<input type="checkbox"${task[1].toLowerCase() === 'x' ? ' checked' : ''} disabled>${inline(task[2])}`
+      : inline(item.text);
+    return `<li>${inner}${item.children.join('')}</li>`;
+  }).join('');
+  const startAttr = ordered && startNumber !== 1 ? ` start="${startNumber}"` : '';
+  return { html: `<${tag}${startAttr}>${body}</${tag}>`, nextIndex: i };
 }
 
 function parseTable(lines: string[], start: number): { html: string; nextIndex: number } | null {
@@ -500,7 +658,7 @@ function parseTable(lines: string[], start: number): { html: string; nextIndex: 
   const headers = splitTableRow(lines[start]);
   if (!headers.length) return null;
 
-  const aligns = sep.split('|').filter((c) => c.trim()).map((c) => {
+  const aligns = splitTableRow(sep).filter((c) => c.trim()).map((c) => {
     c = c.trim();
     if (c.startsWith(':') && c.endsWith(':')) return 'center';
     if (c.endsWith(':')) return 'right';
@@ -523,19 +681,105 @@ function parseTable(lines: string[], start: number): { html: string; nextIndex: 
 }
 
 function splitTableRow(line: string): string[] {
-  return line.replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+  const s = line.trim();
+  const from = s.startsWith('|') ? 1 : 0;
+  const to = s.endsWith('|') ? s.length - 1 : s.length;
+  const cells: string[] = [];
+  let cur = '';
+  let codeFence = '';
+  for (let i = from; i < to; i++) {
+    const ch = s[i];
+    if (ch === '\\' && i + 1 < to) {
+      cur += ch + s[i + 1];
+      i++;
+      continue;
+    }
+    if (ch === '`') {
+      let j = i;
+      while (j < to && s[j] === '`') j++;
+      const run = s.slice(i, j);
+      if (!codeFence) codeFence = run;
+      else if (run === codeFence) codeFence = '';
+      cur += run;
+      i = j - 1;
+      continue;
+    }
+    if (ch === '|' && !codeFence) {
+      cells.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
 }
 
 // ── Inline Markdown formatting ─────────────────────────────────
 
+const SAFE_URL_SCHEMES = new Set(['http', 'https', 'mailto', 'ftp', 'tel']);
+
 // Reject dangerous URL schemes (javascript:, data:, vbscript:, …) so they
-// can't ride inside [text](url) or ![alt](src). Anything not on the allowlist
-// (or not a relative/anchor link) collapses to '#'.
+// can't ride inside [text](url) or ![alt](src). Relative URLs (e.g.
+// "images/a.png", "other.md", "./a", "#anchor") are allowed; any unknown
+// scheme collapses to '#'.
 function safeUrl(url: string): string {
-  const t = url.trim();
-  if (/^(https?|mailto|ftp|tel):/i.test(t)) return t.replace(/"/g, '%22');
-  if (/^[/#?]/.test(t) || t.startsWith('./') || t.startsWith('../')) return t.replace(/"/g, '%22');
-  return '#';
+  const candidate = url.trim();
+  if (!candidate) return '#';
+  // Strip whitespace/control chars for scheme detection only — browsers ignore
+  // them while resolving, so "java\tscript:" must still be caught.
+  const compact = candidate.replace(/[\u0000-\u0020\u007f\s]/g, '');
+  const scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(compact);
+  if (scheme && !SAFE_URL_SCHEMES.has(scheme[1].toLowerCase())) return '#';
+  return candidate.replace(/"/g, '%22');
+}
+
+// A compact set of HTML named entities commonly used in Markdown. Numeric
+// references are handled generically. Decoding happens before HTML escaping,
+// so entity-encoded markup stays inert while &#106;avascript: links are still
+// caught by safeUrl().
+const NAMED_ENTITIES: Record<string, string> = {
+  nbsp: '\u00a0', ensp: '\u2002', emsp: '\u2003', thinsp: '\u2009',
+  zwnj: '\u200c', zwj: '\u200d', lrm: '\u200e', rlm: '\u200f',
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'',
+  AMP: '&', LT: '<', GT: '>', QUOT: '"',
+  copy: '\u00a9', reg: '\u00ae', trade: '\u2122', euro: '\u20ac',
+  pound: '\u00a3', yen: '\u00a5', cent: '\u00a2', curren: '\u00a4',
+  deg: '\u00b0', plusmn: '\u00b1', times: '\u00d7', divide: '\u00f7',
+  micro: '\u00b5', middot: '\u00b7', bull: '\u2022', sect: '\u00a7',
+  para: '\u00b6', hellip: '\u2026', permil: '\u2030', prime: '\u2032',
+  Prime: '\u2033', dagger: '\u2020', Dagger: '\u2021', shy: '\u00ad',
+  lsquo: '\u2018', rsquo: '\u2019', ldquo: '\u201c', rdquo: '\u201d',
+  laquo: '\u00ab', raquo: '\u00bb', lsaquo: '\u2039', rsaquo: '\u203a',
+  ndash: '\u2013', mdash: '\u2014', frac14: '\u00bc', frac12: '\u00bd',
+  frac34: '\u00be', sup1: '\u00b9', sup2: '\u00b2', sup3: '\u00b3',
+  larr: '\u2190', uarr: '\u2191', rarr: '\u2192', darr: '\u2193',
+  harr: '\u2194', lArr: '\u21d0', uArr: '\u21d1', rArr: '\u21d2',
+  dArr: '\u21d3', hArr: '\u21d4', ne: '\u2260', le: '\u2264',
+  ge: '\u2265', infin: '\u221e', sum: '\u2211', prod: '\u220f',
+  radic: '\u221a', asymp: '\u2248', equiv: '\u2261', sub: '\u2282',
+  sup: '\u2283', spades: '\u2660', clubs: '\u2663', hearts: '\u2665',
+  diams: '\u2666', check: '\u2713', eacute: '\u00e9', egrave: '\u00e8',
+  agrave: '\u00e0', ccedil: '\u00e7', uuml: '\u00fc', ouml: '\u00f6',
+  auml: '\u00e4', ntilde: '\u00f1', iacute: '\u00ed', oacute: '\u00f3',
+  uacute: '\u00fa', szlig: '\u00df', alpha: '\u03b1', beta: '\u03b2',
+  gamma: '\u03b3', delta: '\u03b4', epsilon: '\u03b5', theta: '\u03b8',
+  lambda: '\u03bb', mu: '\u03bc', pi: '\u03c0', sigma: '\u03c3',
+  tau: '\u03c4', phi: '\u03c6', omega: '\u03c9', Delta: '\u0394',
+  Gamma: '\u0393', Theta: '\u0398', Lambda: '\u039b', Pi: '\u03a0',
+  Sigma: '\u03a3', Phi: '\u03a6', Omega: '\u03a9',
+};
+
+function decodeEntities(text: string): string {
+  return text.replace(/&(#([xX][0-9a-fA-F]+|\d+)|[a-zA-Z][a-zA-Z0-9]+);/g, (entity, body: string) => {
+    if (body[0] === '#') {
+      const hex = body[1] === 'x' || body[1] === 'X';
+      const code = parseInt(body.slice(hex ? 2 : 1), hex ? 16 : 10);
+      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return '\uFFFD';
+      return String.fromCodePoint(code);
+    }
+    return NAMED_ENTITIES[body] ?? entity;
+  });
 }
 
 function inline(text: string): string {
@@ -547,17 +791,22 @@ function inline(text: string): string {
     return `\x00C${codes.length - 1}\x00`;
   });
 
+  // Decode Markdown/CommonMark-style entity references after code spans are
+  // stashed (so `&nbsp;` inside inline code stays literal) but before HTML
+  // escaping (so decoded <, >, quotes are inert text).
+  text = decodeEntities(text);
+
   // Escape any remaining HTML so user-supplied <script>, on*-handlers, etc.
   // become inert before we inject our own tags.
   text = escHtml(text);
 
   text = text
     .replace(/\*{3}([^*]+)\*{3}/g, '<strong><em>$1</em></strong>')
-    .replace(/_{3}([^_]+)_{3}/g, '<strong><em>$1</em></strong>')
+    .replace(/(?<![\p{L}\p{N}\p{M}])_{3}([^_]+)_{3}(?![\p{L}\p{N}\p{M}])/gu, '<strong><em>$1</em></strong>')
     .replace(/\*{2}([^*]+)\*{2}/g, '<strong>$1</strong>')
-    .replace(/_{2}([^_]+)_{2}/g, '<strong>$1</strong>')
+    .replace(/(?<![\p{L}\p{N}\p{M}])_{2}([^_]+)_{2}(?![\p{L}\p{N}\p{M}])/gu, '<strong>$1</strong>')
     .replace(/\*([^*]+)\*/g, '<em>$1</em>')
-    .replace(/_([^_]+)_/g, '<em>$1</em>')
+    .replace(/(?<![\p{L}\p{N}\p{M}])_([^_]+)_(?![\p{L}\p{N}\p{M}])/gu, '<em>$1</em>')
     .replace(/~~([^~]+)~~/g, '<del>$1</del>')
     .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, src) =>
       `<img src="${safeUrl(src)}" alt="${alt}">`)

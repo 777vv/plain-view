@@ -37,7 +37,7 @@ export function createToolbar(
   filename: string,
   raw: string,
   callbacks: ToolbarCallbacks,
-): { toolbar: HTMLElement; searchBar: HTMLElement } {
+): { toolbar: HTMLElement; searchBar: HTMLElement; setRaw: (isRaw: boolean) => void } {
   // ── Toolbar ───────────────────────────────────────────────────
   const toolbar = document.createElement('div');
   toolbar.className = 'fv-toolbar';
@@ -74,17 +74,17 @@ export function createToolbar(
   const closeBtn = document.createElement('button');
   closeBtn.className = 'fv-search-close';
   closeBtn.textContent = '×';
-  closeBtn.dataset.tip = t('关闭搜索 (Esc)', 'Close search (Esc)');
+  setTip(closeBtn, t('关闭搜索 (Esc)', 'Close search (Esc)'));
 
   const prevBtn = document.createElement('button');
   prevBtn.className = 'fv-search-nav';
   prevBtn.innerHTML = ICONS.prevMatch;
-  prevBtn.dataset.tip = t('上一个 (Shift+Enter)', 'Previous (Shift+Enter)');
+  setTip(prevBtn, t('上一个 (Shift+Enter)', 'Previous (Shift+Enter)'));
 
   const nextBtn = document.createElement('button');
   nextBtn.className = 'fv-search-nav';
   nextBtn.innerHTML = ICONS.nextMatch;
-  nextBtn.dataset.tip = t('下一个 (Enter)', 'Next (Enter)');
+  setTip(nextBtn, t('下一个 (Enter)', 'Next (Enter)'));
 
   const searchInput = document.createElement('input');
   searchInput.className = 'fv-search-input';
@@ -130,15 +130,17 @@ export function createToolbar(
 
   // ── Events ────────────────────────────────────────────────────
   let isRaw = false;
+  rawBtn.setAttribute('aria-pressed', 'false');
 
-  rawBtn.addEventListener('click', () => {
-    isRaw = !isRaw;
+  function applyRawState(next: boolean): void {
+    if (isRaw === next) return;
+    isRaw = next;
     rawBtn.classList.toggle('active', isRaw);
-    rawBtn.dataset.tip = isRaw
-      ? t('显示格式化视图', 'Show formatted')
-      : t('切换原始内容', 'Show raw');
+    setTip(rawBtn, isRaw ? t('显示格式化视图', 'Show formatted') : t('切换原始内容', 'Show raw'));
+    rawBtn.setAttribute('aria-pressed', String(isRaw));
     callbacks.onRaw(isRaw);
-  });
+  }
+  rawBtn.addEventListener('click', () => applyRawState(!isRaw));
 
   copyBtn.addEventListener('click', async () => {
     callbacks.onCopy();
@@ -149,12 +151,12 @@ export function createToolbar(
 
   themeBtn.addEventListener('click', () => {
     const next = cycleTheme();
-    themeBtn.dataset.tip = themeTip(next);
+    setTip(themeBtn, themeTip(next));
   });
 
   fontSizeBtn.addEventListener('click', () => {
     const next = cycleFontSize();
-    fontSizeBtn.dataset.tip = fontSizeTip(next);
+    setTip(fontSizeBtn, fontSizeTip(next));
   });
 
   repoBtn.addEventListener('click', () => {
@@ -207,14 +209,19 @@ export function createToolbar(
     });
   }
 
-  return { toolbar, searchBar };
+  return { toolbar, searchBar, setRaw: applyRawState };
+}
+
+function setTip(button: HTMLButtonElement, tip: string): void {
+  button.dataset.tip = tip;
+  button.setAttribute('aria-label', tip);
 }
 
 function btn(html: string, tip: string): HTMLButtonElement {
   const b = document.createElement('button');
   b.className = 'fv-btn';
   b.innerHTML = html;
-  b.dataset.tip = tip;
+  setTip(b, tip);
   return b;
 }
 

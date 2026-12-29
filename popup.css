@@ -10,6 +10,8 @@
   --accent:        #ed4588;
   --accent-strong: #d81b60;
   --accent-bg:     #fbe7ef;
+  --cta-bg:        #d81b60;
+  --cta-fg:        #ffffff;
   --shadow:        0 1px 3px rgba(0,0,0,.08);
   --radius:        10px;
   --font-sans:     -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -27,6 +29,8 @@
   --accent:        #f56fa6;
   --accent-strong: #d81b60;
   --accent-bg:     #3a1c2c;
+  --cta-bg:        #f56fa6;
+  --cta-fg:        #171317;
   --shadow:        0 1px 3px rgba(0,0,0,.3);
 }
 
@@ -92,8 +96,8 @@ body {
   padding: 10px 16px;
   border: none;
   border-radius: 8px;
-  background: var(--accent);
-  color: #fff;
+  background: var(--cta-bg);
+  color: var(--cta-fg);
   font-family: inherit;
   font-size: 13px;
   font-weight: 600;

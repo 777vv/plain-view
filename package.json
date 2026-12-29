@@ -5,6 +5,7 @@
   "scripts": {
     "build": "tsc && node scripts/fix-imports.js",
     "watch": "tsc --watch",
+    "test": "npm run build && node scripts/test-markdown.mjs",
     "package": "npm run build && powershell -ExecutionPolicy Bypass -File scripts/package.ps1"
   },
   "devDependencies": {

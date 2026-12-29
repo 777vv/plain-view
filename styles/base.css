@@ -76,18 +76,23 @@
   --fv-boolean:       #d73a49;
   --fv-null:          #6f42c1;
   --fv-keyword:       #cf222e;
-  --fv-comment:       #6e7781;
+  --fv-comment:       #6e6862;
   --fv-function:      #8250df;
   --fv-operator:      #cf222e;
   --fv-tag:           #116329;
-  --fv-punct:         #6e7781;
+  --fv-punct:         #6e6862;
 
   /* Log levels */
   --fv-log-error:     #cf222e;
   --fv-log-warn:      #9a6700;
-  --fv-log-info:      #d81b60;
-  --fv-log-debug:     #6e7781;
+  --fv-log-info:      #0969da;
+  --fv-log-debug:     #6e6862;
   --fv-log-trace:     #8250df;
+
+  /* Semantic destructive action (confirm dialogs). Kept separate from the
+   * brand rose so "danger" never reads as brand emphasis. */
+  --fv-danger-bg:     #cf222e;
+  --fv-danger-fg:     #ffffff;
 
   /* UI chrome */
   --fv-badge-bg:      #d81b60;
@@ -115,7 +120,8 @@
    * Single source for the playground primary btn, popup CTA, and translate
    * buttons. Var names kept so consumers don't change; the value is now a
    * flat colour, which is a valid `background`. */
-  --fv-primary-grad:        #ed4588;
+  --fv-primary-grad:        var(--fv-badge-bg);
+  --fv-primary-fg:          var(--fv-badge-text);
   --fv-primary-shadow:      0 1px 3px rgba(216,27,96,.25), 0 0 0 1px rgba(216,27,96,.18);
   --fv-primary-shadow-hover:0 3px 8px rgba(216,27,96,.35), 0 0 0 1px rgba(216,27,96,.28);
 
@@ -144,6 +150,21 @@
   --fv-null:          #569cd6;
   --fv-punct:         #d4d4d4;
 
+  /* Complete syntax/log semantics for the dark surface. Without these the
+   * light values (e.g. #cf222e) sit on #171317 at ~3.4:1. */
+  --fv-keyword:       #ff7b72;
+  --fv-comment:       #8b949e;
+  --fv-function:      #d2a8ff;
+  --fv-operator:      #ff7b72;
+  --fv-tag:           #7ee787;
+  --fv-log-error:     #ff7b72;
+  --fv-log-warn:      #e3b341;
+  --fv-log-info:      #79c0ff;
+  --fv-log-debug:     #8b949e;
+  --fv-log-trace:     #d2a8ff;
+  --fv-danger-bg:     #ff7b72;
+  --fv-danger-fg:     #171317;
+
   --fv-badge-bg:      #f56fa6;
   --fv-badge-text:    #171317;
   --fv-focus:         #f56fa6;
@@ -158,8 +179,8 @@
   --fv-shadow-sm:     0 1px 2px rgba(0,0,0,.3);
   --fv-shadow-md:     0 4px 12px rgba(0,0,0,.4);
   --fv-shadow-lg:     0 8px 24px rgba(0,0,0,.5);
-  /* Dark primary: solid bright rose — pops against the warm near-black */
-  --fv-primary-grad:        #f56fa6;
+  /* Dark primary: solid bright rose with dark ink (6.75:1) */
+  --fv-primary-grad:        var(--fv-badge-bg);
   --fv-primary-shadow:      0 1px 3px rgba(245,111,166,.3), 0 0 0 1px rgba(245,111,166,.22);
   --fv-primary-shadow-hover:0 3px 8px rgba(245,111,166,.42), 0 0 0 1px rgba(245,111,166,.32);
 }
@@ -308,7 +329,7 @@ body.fv-size-large  { --fv-font-size: 22px; }
   position: relative;
   transition: background .15s, border-color .15s, transform .12s;
 }
-.fv-btn:hover  { background: var(--fv-hover-accent); border-color: var(--fv-border); transform: scale(1.04); }
+.fv-btn:hover  { background: var(--fv-hover-accent); border-color: var(--fv-border); }
 .fv-btn.active { background: var(--fv-hover-accent); border-color: var(--fv-border); }
 .fv-btn svg    { width: 16px; height: 16px; }
 
@@ -331,10 +352,9 @@ body.fv-size-large  { --fv-font-size: 22px; }
   outline-offset: 2px;
 }
 
-/* B3: press feedback — gives every clickable control a tactile "push" on
- * mousedown. Rectangular buttons translate down 1px; square icon buttons
- * scale slightly so the press reads at any size. The primary CTA keeps its
- * own active rule (translateY 0) defined alongside it. */
+/* B3: press feedback — buttons translate down 1px on press; tiny square
+ * utility controls scale slightly so the press reads at any size. The primary
+ * CTA keeps its own active rule (translateY 0) defined alongside it. */
 .fv-btn:active,
 .fv-pg-subchip:active,
 .fv-memo-item:active,
@@ -345,9 +365,6 @@ body.fv-size-large  { --fv-font-size: 22px; }
 .fv-search-nav:active,
 .fv-memo-icon-cell:active,
 .fv-memo-export-item:active { transform: scale(.94); }
-/* The base .fv-btn:hover uses scale(1.04); preserve that lift but still
- * settle on press. */
-.fv-btn:active { transform: scale(1); }
 
 /* ── Custom tooltip (200ms delay vs browser-native ~1s) ─────── */
 .fv-btn[data-tip]::after,
@@ -375,20 +392,12 @@ body.fv-size-large  { --fv-font-size: 22px; }
 }
 .fv-btn[data-tip]:hover::after,
 .fv-search-close[data-tip]:hover::after,
-.fv-search-nav[data-tip]:hover::after {
+.fv-search-nav[data-tip]:hover::after,
+.fv-btn[data-tip]:focus-visible::after,
+.fv-search-close[data-tip]:focus-visible::after,
+.fv-search-nav[data-tip]:focus-visible::after {
   opacity: 1;
   transition-delay: .2s; /* 200ms delay before showing */
-}
-
-/* Wide tooltip variant: anchor to right edge instead of center, allow wrap */
-.fv-btn.fv-tip-wide[data-tip]::after {
-  left: auto;
-  right: 0;
-  transform: none;
-  white-space: normal;
-  width: 240px;
-  text-align: left;
-  line-height: 1.45;
 }
 
 .fv-divider {
@@ -725,6 +734,9 @@ body.fv-size-large  { --fv-font-size: 22px; }
   max-width: 1120px;
   margin: 0 auto;
   color: var(--fv-text);
+  /* Long URLs / unbroken tokens should wrap instead of widening the content
+   * column; pre blocks keep their own horizontal scroll. */
+  overflow-wrap: anywhere;
 }
 
 .fv-md-root h1, .fv-md-root h2, .fv-md-root h3,
@@ -778,21 +790,30 @@ body.fv-size-large  { --fv-font-size: 22px; }
   font-size: inherit;
 }
 
+.fv-md-root .fv-md-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 1em 0;
+}
 .fv-md-root table {
   border-collapse: collapse;
   width: 100%;
   margin: 1em 0;
 }
+.fv-md-root .fv-md-table-wrap > table { margin: 0; }
 .fv-md-root th, .fv-md-root td {
   border: 1px solid var(--fv-border);
   padding: 6px 12px;
+  /* Keep narrow windows from squeezing a multi-column table down to one
+   * character per line; the wrapper scrolls instead. */
+  min-width: 6em;
 }
 .fv-md-root th { background: var(--fv-bg-toolbar); font-weight: 600; }
 .fv-md-root tr:nth-child(even) td { background: color-mix(in srgb, var(--fv-bg-toolbar) 50%, var(--fv-bg)); }
 
 .fv-md-root hr { border: none; border-top: 1px solid var(--fv-border); margin: 1.5em 0; }
 
-.fv-md-root img { max-width: 100%; }
+.fv-md-root img { max-width: 100%; height: auto; }
 
 .fv-md-root input[type="checkbox"] { margin-right: 6px; }
 
@@ -802,7 +823,7 @@ body.fv-size-large  { --fv-font-size: 22px; }
   position: fixed;
   top: var(--fv-toolbar-h); left: 0; bottom: 0;
   display: flex; flex-direction: column;
-  width: 240px;             /* overridden by JS (resize / collapse) */
+  width: 15vw;              /* JS applies 15vw open / 2vw collapsed */
   overflow: hidden;
   border-right: 1px solid var(--fv-border);
   background: var(--fv-bg);
@@ -818,7 +839,25 @@ body.fv-size-large  { --fv-font-size: 22px; }
 .fv-md-outline { flex: 1; min-height: 0; overflow: auto; padding: var(--fv-space-2); }
 /* Collapsed: shrink to a slim rail that still shows the header (toggle). */
 .fv-md-outline-wrap.collapsed .fv-md-outline { display: none; }
-.fv-md-outline-wrap.collapsed .fv-md-outline-header { border-bottom: none; }
+.fv-md-outline-wrap.collapsed .fv-md-outline-header {
+  border-bottom: none;
+  padding: 0;
+  justify-content: center;
+}
+/* The collapsed rail is 2vw (28.8px at 1440, 12px at 600). Let the toggle fill
+ * the rail and shrink the icon with it so the hit target never spills into the
+ * article column; at narrow widths the horizontal target is intentionally the
+ * 2% rail itself. */
+.fv-md-outline-wrap.collapsed .fv-md-outline-toggle {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 0;
+  justify-content: center;
+}
+.fv-md-outline-wrap.collapsed .fv-md-outline-toggle svg {
+  width: clamp(6px, 1.6vw, 16px);
+  height: clamp(6px, 1.6vw, 16px);
+}
 /* Draggable resize handle between the pane and the content. */
 .fv-md-outline-drag {
   position: fixed;
@@ -881,7 +920,27 @@ body.md-resizing .fv-md-root { pointer-events: none; }
 .fv-md-outline-item.h4,
 .fv-md-outline-item.h5,
 .fv-md-outline-item.h6 { padding-left: calc(var(--fv-font-size) * 1.8); font-size: calc(var(--fv-font-size) * 0.88); }
-.fv-md-page .fv-md-root { padding: var(--fv-content-pad); max-width: 1120px; margin: 0 auto; }
+.fv-md-outline-item.active {
+  background: var(--fv-hover-accent);
+  color: var(--fv-text);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--rose-brand);
+}
+.fv-md-outline-item:focus-visible {
+  outline: 2px solid var(--fv-focus);
+  outline-offset: 2px;
+}
+/* The article column is a percentage of the viewport, not a fixed px/em
+ * measure: 75vw while the outline is open, 88vw once it is collapsed (JS sets
+ * the width inline). Horizontal padding is intentionally 0 here so the 70/85
+ * percentages refer to the actual text column; the surrounding 5% gaps provide
+ * the breathing room instead. */
+.fv-md-page .fv-md-root {
+  padding: var(--fv-content-pad) 0;
+  width: 75vw;
+  max-width: none;
+  margin: 0 auto;
+}
 .fv-md-page .fv-raw-view { padding: var(--fv-content-pad); max-width: 1120px; margin: 0 auto; }
 /* Offset heading scroll so the fixed toolbar doesn't cover the target. */
 .fv-md-root :is(h1, h2, h3, h4, h5, h6) { scroll-margin-top: calc(var(--fv-toolbar-h) + 8px); }
@@ -908,7 +967,7 @@ body.md-resizing .fv-md-root { pointer-events: none; }
   transition: background var(--fv-fast), color var(--fv-fast);
 }
 .fv-md-mode:hover { background: var(--fv-bg-hover); }
-.fv-md-mode.active { background: var(--fv-hover-accent); color: var(--rose-ink); font-weight: 600; }
+.fv-md-mode.active { background: var(--fv-badge-bg); color: var(--fv-badge-text); font-weight: 600; }
 .fv-md-mode + .fv-md-mode { border-left: 1px solid var(--fv-border); }
 
 /* Workspace holds the editor textarea + preview pane; data-mode drives which
@@ -1038,7 +1097,7 @@ body.fv-playground-body { overflow: hidden; }
 }
 .fv-pg-chip.active {
   background: transparent;
-  color: var(--fv-focus);
+  color: var(--rose-ink);
   font-weight: 600;
 }
 /* Active tab underline — 2px brand line anchored to the bar's bottom edge.
@@ -1107,6 +1166,14 @@ body.fv-playground-body { overflow: hidden; }
 .fv-pg-settings-row:active { cursor: grabbing; }
 .fv-pg-settings-row.dragging { opacity: .4; }
 .fv-pg-settings-row.is-disabled .fv-pg-settings-name { color: var(--fv-text-muted); opacity: .55; }
+.fv-pg-settings-foot {
+  padding: 10px 12px;
+  border-top: 1px solid var(--fv-border);
+  color: var(--fv-text-muted);
+  font-family: var(--fv-font-sans);
+  font-size: 11px;
+  line-height: 1.5;
+}
 .fv-pg-settings-handle {
   color: var(--fv-text-muted);
   opacity: .45;
@@ -1640,7 +1707,7 @@ body.fv-playground-body { overflow: hidden; }
 .fv-diff-accept:hover {
   background: var(--fv-badge-bg);
   border-color: var(--fv-focus);
-  color: var(--fv-focus);
+  color: var(--fv-badge-text);
 }
 
 /* Change-navigation buttons + counter + whitespace toggle in the diff bar */
@@ -1656,7 +1723,7 @@ body.fv-playground-body { overflow: hidden; }
 /* "Ignore whitespace" toggle — pressed state */
 .fv-diff-toggle.active {
   background: var(--fv-hover-accent);
-  color: var(--rose-ink);
+  color: var(--fv-text);
   border-color: var(--fv-focus);
 }
 /* One-shot ring flash on a centre apply-group when navigated to */
@@ -1721,7 +1788,7 @@ body.fv-playground-body { overflow: hidden; }
  * and know a click will expand. */
 .fv-memo-collapse-btn[aria-pressed="true"] {
   background: var(--fv-hover-accent);
-  color: var(--fv-focus);
+  color: var(--rose-ink);
   border-color: var(--fv-focus);
 }
 
@@ -1783,11 +1850,12 @@ body.fv-playground-body { overflow: hidden; }
   user-select: none;
 }
 .fv-memo-item:last-child { border-bottom: none; }
-.fv-memo-item:hover { background: var(--fv-hover-accent); }
+.fv-memo-item:hover { background: var(--fv-bg-hover); }
 .fv-memo-item.active {
-  background: var(--fv-badge-bg);
-  color: var(--fv-badge-text);
+  background: var(--fv-hover-accent);
+  color: var(--fv-text);
   font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--rose-brand);
 }
 .fv-memo-item.dragging { opacity: .4; }
 .fv-memo-item.drag-over { box-shadow: inset 0 2px 0 var(--fv-focus); }
@@ -1817,7 +1885,7 @@ body.fv-playground-body { overflow: hidden; }
 .fv-memo-item:hover .del { opacity: 1; }
 .fv-memo-item.active .del {
   opacity: 1;
-  color: #fff;
+  color: var(--rose-ink);
 }
 .fv-memo-item .del:hover {
   background: #d73a49;
@@ -1966,7 +2034,7 @@ body.fv-playground-body { overflow: hidden; }
   gap: 10px;
   padding: var(--fv-space-3) var(--fv-space-6);
   background: var(--fv-primary-grad);
-  color: #fff;
+  color: var(--fv-primary-fg);
   border: none;
   border-radius: var(--fv-radius-md);
   font-family: var(--fv-font-sans);
@@ -1998,6 +2066,13 @@ body.fv-playground-body { overflow: hidden; }
  * vertically and lay diff out top/bottom. The split drag handler in
  * index.ts also goes no-op in this range (applySplitRatio checks width).
  * The memo sidebar is capped to 45% instead of its fixed 240px. */
+@media (max-width: 720px) {
+  /* On narrow windows the masthead filename matters more than the "size ·
+   * lines" note; hiding the note gives the filename room instead of clipping
+   * it to a couple of letters next to the toolbar actions. */
+  .fv-meta { display: none; }
+}
+
 @media (max-width: 900px) {
   /* Force vertical stack: input / divider / output. */
   .fv-pg-split {
@@ -2024,4 +2099,111 @@ body.fv-playground-body { overflow: hidden; }
   /* Memo sidebar: cap instead of fixed 240px so the editor keeps room on
    * narrow screens. Only applies when expanded — collapsed stays at 38px. */
   .fv-memo-sidebar:not(.collapsed) { width: 45% !important; max-width: 240px; }
+}
+
+/* ── Toast + confirm dialog ─────────────────────────────────── */
+.fv-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translate(-50%, 8px);
+  z-index: 10002;
+  max-width: min(360px, calc(100vw - 32px));
+  padding: 8px 16px;
+  border-radius: var(--fv-radius-pill);
+  background: var(--fv-text);
+  color: var(--fv-bg);
+  box-shadow: var(--fv-shadow-md);
+  font-family: var(--fv-font-sans);
+  font-size: var(--fv-text-base);
+  line-height: 1.4;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--fv-base), transform var(--fv-base);
+}
+.fv-toast.visible { opacity: 1; transform: translate(-50%, 0); }
+
+.fv-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10020;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(23, 19, 23, .32);
+  animation: fv-fade-in .14s ease-out;
+}
+[data-fv-theme="github-dark"] .fv-confirm-backdrop { background: rgba(0, 0, 0, .55); }
+.fv-confirm {
+  width: min(380px, 100%);
+  padding: 20px;
+  border: 1px solid var(--fv-border);
+  border-radius: var(--fv-radius-lg);
+  background: var(--fv-bg);
+  color: var(--fv-text);
+  box-shadow: var(--fv-shadow-lg);
+  font-family: var(--fv-font-sans);
+  animation: fv-overlay-in var(--fv-base);
+}
+.fv-confirm-title {
+  font-size: var(--fv-text-lg);
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+.fv-confirm-msg {
+  font-size: var(--fv-text-base);
+  line-height: 1.6;
+  color: var(--fv-text);
+}
+.fv-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--fv-space-2);
+  margin-top: var(--fv-space-4);
+}
+.fv-confirm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 14px;
+  border: 1px solid var(--fv-border);
+  border-radius: var(--fv-radius-sm);
+  background: transparent;
+  color: var(--fv-text);
+  font-family: var(--fv-font-sans);
+  font-size: var(--fv-text-base);
+  font-weight: 600;
+  cursor: pointer;
+}
+.fv-confirm-btn:hover { background: var(--fv-bg-hover); }
+.fv-confirm-btn--primary {
+  border-color: transparent;
+  background: var(--fv-primary-grad);
+  color: var(--fv-primary-fg);
+}
+.fv-confirm-btn--danger {
+  background: var(--fv-danger-bg);
+  color: var(--fv-danger-fg);
+}
+.fv-confirm-btn--primary:hover,
+.fv-confirm-btn--danger:hover { filter: brightness(1.05); }
+.fv-confirm-btn--primary:hover { background: var(--fv-primary-grad); }
+.fv-confirm-btn--danger:hover { background: var(--fv-danger-bg); }
+.fv-confirm-btn:focus-visible {
+  outline: 2px solid var(--fv-focus);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important;
+    scroll-behavior: auto !important;
+  }
 }
