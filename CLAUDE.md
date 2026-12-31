@@ -13,7 +13,7 @@
 - 无打包器:`tsc` + `scripts/fix-imports.js`(给相对 import 补 `.js` 后缀)即可出 `dist/`
 - 品牌主色:rose-pink `#ED4588`。视觉方向是 **Type Specimen**(暖纸面 + rose 当"墨" + mono 显示体):rose 只在焦点环/活动态/样本标签处克制使用,主按钮是**纯色** rose 实心(不再是渐变)。新增 token:`--fv-font-display`(mono 展示体)、`--rose-brand`/`--rose-ink`(正文级,过 AA)/`--rose-tint`。亮主题正文链接用 `#d81b60`(`#ed4588` 在纸面上不过 AA,只留给大字/UI/焦点)
 - 双主题:**Paper Light**(默认,暖白纸面,自有中性色非 GitHub Primer)/ **Warm Near-Black**(暖近黑,黑里掺品红让 rose 发光;暗色链接是 rose `#f56fa6` 不是 VS Code 青),存 `localStorage['fv_theme']`
-- 文件查看器顶栏(`createToolbar`)现在真正渲染**样本刊头**:格式标签(small-caps rose + 发丝规线)+ 文件名(18px mono 标题)+ 元数据 caption(`{KB} · {行数} 行`,从 `raw` 现算)。之前 `format`/`filename`/`raw` 参数收了没用、左栏空白。工作台顶栏左栏是 `plain.view` wordmark
+- 文件查看器顶栏(`createToolbar`)现在真正渲染**样本刊头**:格式标签(small-caps rose + 发丝规线)+ 文件名(18px mono 标题)+ 元数据 caption(`{KB} · {行数} 行`,从 `raw` 现算)。之前 `format`/`filename`/`raw` 参数收了没用、左栏空白。工作台顶栏是合并后的单行导航：`plain.view` + 模块 tabs（窄屏自动变成下拉）+ `Aa` + 设置；复制/清空分别在输入/结果面板头与文档标题栏，源码入口在设置底部
 
 ## 常用命令
 
@@ -33,7 +33,7 @@ src/
 ├── background/index.ts   # Service worker(MV3 模块):拦 file:// 的 .csv/.tsv 下载转 viewer.html;建右键菜单 "Format with Plain View"
 ├── content/index.ts      # 内容脚本(classic script,不能顶层 import):检测格式 + 动态 import 渲染器
 ├── viewer/index.ts       # 预览页(扩展页,模块):fetch ?src=<file URL> 后调 csv 渲染器
-├── popup/popup.ts        # 弹窗:主题切换 + 各格式/工作台模块启用开关(存 chrome.storage.local['disabledFormats'])
+├── popup/popup.ts        # 弹窗:工作台启动器 + 快速模块入口(读共享模块元数据;主题只做同步)
 ├── renderers/            # 文件美化渲染器,每个导出 render(raw: string): void(csv 多一个 srcPath?)
 │   ├── json.ts           #   JSON 树视图(默认全展开,剥 JSONP)
 │   ├── markdown.ts       #   Markdown → HTML(带 XSS 防护 + data-line 注入供工作台滚动联动用)
@@ -54,6 +54,7 @@ src/
     ├── toolbar.ts        #   createToolbar(format, filename, raw, callbacks):顶栏 badge/raw/copy/search/theme/fontSize
     ├── themes.ts         #   THEMES / getStoredTheme / applyTheme / cycleTheme
     ├── fontSize.ts       #   FONT_SIZES / getStoredFontSize / applyFontSize / cycleFontSize(small/medium/large)
+    ├── modules.ts        #   MODULE_LABELS / MODULE_ORDER / isModuleKey:工作台与弹窗共用的模块清单
     └── i18n.ts           #   isZh() + t(zh, en):按 locale 取文案,工作台大量用
 styles/base.css           # 所有渲染器 + 工作台共享样式(--fv-* token、亮/暗主题、工作台布局)
 scripts/
@@ -66,7 +67,7 @@ popup.css                 # 弹窗样式
 
 ## 工作台 Playground(`src/playground/index.ts`)
 
-9 个模块,顺序固定:`json → markdown → sql → translate → url → base64 → diff → qr → memo`。每个模块可在 popup 里单独禁用(禁用的不显示为 chip)。状态持久化在 `chrome.storage.local['pg_state']`(模式、各模块草稿、diff 双栏内容、jsonView、b64Dir、splitRatio),防抖 300ms 保存。
+9 个模块,顺序固定:`json → markdown → sql → translate → url → base64 → diff → qr → memo`。每个模块可在 popup 里单独禁用(禁用的不显示为 chip)。状态持久化在 `chrome.storage.local['pg_state']`(模式、各模块草稿、diff 双栏内容、jsonView、b64Dir、按模块的 splitByMode；旧的 splitRatio 只作迁移兜底),防抖 300ms 保存。JSON/SQL 默认输入 40 / 输出 60，其余单输入模块默认 50/50；双击分隔线恢复当前模块默认值。
 
 | key | 模块 | 说明 |
 |-----|------|------|
@@ -113,7 +114,7 @@ type MemoFile = {
 8. **Markdown 滚动联动很坑,改了 7+ 轮才对**。textarea 是自动撑高(不自滚),inputScroll 才是滚动容器,gutter 行通过 `attachWrappedGutter` 的镜像 div 携带真实每行高度(含软换行)。最终方案:用 gutter 行 offsetTop 累加算 visibleLine + 输出区 getBoundingClientRect + 块间插值。**只做单向(input→output)**,边界处 wheel 中继。改这块前先读完整套逻辑,别只动一处。
 9. **二维码别自己写 EC 表**。手写的 H 级纠错表数据错了,微信/浏览器都扫不出。已整体替换为从 qrcode-generator 移植的算法(GF(256)、RS、自动 mask 评分)。
 10. **新增一个文件格式**:在 `src/renderers/` 写 `xxx.ts` → 在 `src/content/index.ts` 的 `FileFormat` / `extMap` / content-type 检测里登记 → 在 `src/popup/popup.ts` 的 `FORMATS` / `extMap` 里登记。
-11. **新增一个工作台模块**:在 `src/playground/index.ts` 的模块列表(`ALL_LABELS`)登记 → 建对应 pane → 在 popup 的开关列表里登记(否则不能单独禁用)。
+11. **新增一个工作台模块**:在 `src/ui/modules.ts` 的 `MODULE_LABELS` 登记 → 建对应 pane；工作台设置和弹窗快速入口共用该清单，无需再维护 popup 的开关列表。
 
 ## 打包
 

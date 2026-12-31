@@ -96,10 +96,8 @@ function injectStyles(): Promise<void> {
     const renderer = await import(rendererUrl) as { render: (raw: string) => void };
     renderer.render(raw);
 
-    // Smart selection (double-click token expand + whole-token match highlight).
-    // Runs in this isolated world: it shares the page DOM/Selection and uses
-    // <mark> wrapping for highlights (the isolated world can't render CSS Custom
-    // Highlights). A nicety — never block rendering.
+    // Double-click word expansion. No post-selection highlighting here: that
+    // added async DOM work and delayed the native selection paint.
     try {
       const mod = await import(chrome.runtime.getURL('dist/ui/selection.js')) as {
         enableSmartSelection: () => void;

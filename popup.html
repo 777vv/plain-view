@@ -8,17 +8,31 @@
 </head>
 <body>
   <header class="popup-header">
-    <span class="popup-logo">⬡</span>
+    <span class="popup-logo" aria-hidden="true">⬡</span>
     <span class="popup-title">Plain View</span>
     <span class="popup-version">v0.1</span>
   </header>
 
-  <section class="popup-section">
-    <button class="popup-action" id="open-playground">
+  <section class="popup-hero">
+    <p class="popup-lead" id="popup-lead">Format, compare and capture text in one place.</p>
+    <button class="popup-action" id="open-playground" type="button">
       <span class="popup-action-label" id="open-playground-label">Open Playground</span>
-      <span class="popup-action-arrow">→</span>
+      <span class="popup-action-arrow" aria-hidden="true">→</span>
     </button>
   </section>
+
+  <section class="popup-quick" id="popup-quick-section" aria-labelledby="popup-quick-title">
+    <div class="popup-section-title">
+      <span id="popup-quick-title">Quick open</span>
+      <span class="popup-quick-count" id="popup-quick-count"></span>
+    </div>
+    <div class="popup-module-grid" id="popup-module-grid"></div>
+  </section>
+
+  <footer class="popup-foot">
+    <span class="popup-foot-hint" id="popup-hint">Drop a file to preview, or send text from the right-click menu.</span>
+    <a class="popup-foot-link" id="popup-source" href="https://github.com/777vv/plain-view" target="_blank" rel="noopener noreferrer">Source ↗</a>
+  </footer>
 
   <script type="module" src="dist/popup/popup.js"></script>
 </body>

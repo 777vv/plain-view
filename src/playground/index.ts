@@ -2,9 +2,10 @@
 
 import { setupPage, copyText, injectStyles, confirmDialog } from '../ui/common';
 import { enableSmartSelection } from '../ui/selection';
-import { attachTextareaHighlight } from '../ui/textarea-highlight';
 import { t, isZh } from '../ui/i18n';
-import { cycleFontSize, getStoredFontSize, fontSizeLabel, FontSize } from '../ui/fontSize';
+import { cycleFontSize, getStoredFontSize, fontSizeLabel, FontSize, FONT_SIZES, applyFontSize } from '../ui/fontSize';
+import { THEMES, applyTheme, getStoredTheme, themeLabel, Theme } from '../ui/themes';
+import { MODULE_LABELS as ALL_LABELS, MODULE_ORDER, isModuleKey } from '../ui/modules';
 
 // Pure renderer functions (no DOM mounting)
 import { mdToHtml }                                 from '../renderers/markdown';
@@ -35,8 +36,18 @@ type StoredState = {
   diffRight?: string;
   jsonView?: JsonView;
   b64Dir?: Base64Dir;
+  /** Legacy global split ratio; still used as a fallback for modes without a
+   * per-mode entry. New drags write splitByMode. */
   splitRatio?: number;
+  splitByMode?: Partial<Record<Mode, number>>;
 };
+
+// JSON and SQL benefit from a wider result; translation, QR and file modes are
+// balanced by default. Users can still drag to any ratio (15–85) and that value
+// is remembered for the current module.
+function defaultSplitRatio(mode: Mode): number {
+  return mode === 'json' || mode === 'sql' ? 0.4 : 0.5;
+}
 
 const STORAGE_KEY = 'pg_state';
 let state: StoredState = {};
@@ -83,10 +94,13 @@ function describeSize(text: string): string {
 let input!: HTMLTextAreaElement;
 let output!: HTMLDivElement;
 let outputHeader!: HTMLElement;
+let outputHeaderMain: HTMLElement | null = null;
 let chips!: HTMLElement;
 let chipsTrack: HTMLElement | null = null;
-let copyBtn!: HTMLButtonElement;
-let clearBtn!: HTMLButtonElement;
+let moduleSelect: HTMLSelectElement | null = null;
+const copyButtons: HTMLButtonElement[] = [];
+const clearButtons: HTMLButtonElement[] = [];
+let applySplitForCurrentMode: (() => void) | null = null;
 let split!: HTMLElement;
 let inputScroll!: HTMLElement;
 let currentMode: Mode = 'json';
@@ -112,6 +126,7 @@ let moduleOrder: string[] = [];        // ordered module keys (drives the tab ro
 let disabledSet: Set<string> = new Set();
 let settingsBtn: HTMLButtonElement | null = null;
 let settingsPanel: HTMLElement | null = null;
+let refreshSettingsAppearance: (() => void) | null = null;
 
 // Module order + enabled state are managed inside the Playground now (the
 // popup's feature list was removed). `disabledFormats` stays the source of
@@ -135,27 +150,22 @@ async function loadFeatures(): Promise<void> {
   }
 }
 
-const ALL_LABELS: { key: Mode; zh: string; en: string }[] = [
-  { key: 'json',      zh: 'JSON',        en: 'JSON' },
-  { key: 'markdown',  zh: 'Markdown',    en: 'Markdown' },
-  { key: 'sql',       zh: 'SQL',         en: 'SQL' },
-  { key: 'base64',    zh: 'Base64',      en: 'Base64' },
-  { key: 'url',       zh: 'URL',         en: 'URL' },
-  { key: 'translate', zh: '翻译',         en: 'Translate' },
-  { key: 'diff',      zh: '文本对比',     en: 'Compare' },
-  { key: 'qr',        zh: '二维码',       en: 'QR Code' },
-  { key: 'memo',      zh: '备忘录',       en: 'Memo' },
-];
-
-// Canonical module order + set, derived from ALL_LABELS (single source).
-const CANON_MODULES: string[] = ALL_LABELS.map((l) => l.key);
+// Canonical module order + set, derived from the shared module metadata.
+const CANON_MODULES: string[] = [...MODULE_ORDER];
 
 function rebuildChips(): void {
   loadFeatures().then(renderChips);
 }
 
-// Render the module tab row in the stored order (enabled modules only), then
-// re-append the settings gear so it always sits at the right end of the row.
+// Module tabs in the merged top nav. When the tabs cannot fit they are replaced
+// by a native select (same enabled modules/order), so no module is hidden behind
+// an invisible horizontal scrollbar.
+function syncModuleNav(): void {
+  if (!chips || !chipsTrack) return;
+  chips.classList.remove('compact');
+  chips.classList.toggle('compact', chipsTrack.scrollWidth > chipsTrack.clientWidth + 1);
+}
+
 function renderChips(): void {
   const track = chipsTrack;
   if (!track) return;
@@ -163,35 +173,46 @@ function renderChips(): void {
     .map((k) => ALL_LABELS.find((l) => l.key === k))
     .filter((l): l is { key: Mode; zh: string; en: string } => !!l && enabledFeatures.has(l.key));
   track.innerHTML = '';
+  if (moduleSelect) {
+    moduleSelect.innerHTML = '';
+  }
   visible.forEach(({ key, zh, en }) => {
+    const label = isZh() ? zh : en;
     const c = document.createElement('button');
     c.className = 'fv-pg-chip';
     c.dataset.mode = key;
-    c.textContent = isZh() ? zh : en;
+    c.textContent = label;
     c.addEventListener('click', () => switchMode(key));
     track.appendChild(c);
+    if (moduleSelect) {
+      const opt = document.createElement('option');
+      opt.value = key;
+      opt.textContent = label;
+      moduleSelect.appendChild(opt);
+    }
   });
   if (!visible.some((l) => l.key === currentMode)) {
     switchMode(visible[0]?.key ?? 'json');
   } else {
     updateChips();
   }
+  syncModuleNav();
 }
 
-// ── Module settings (gear at the right end of the tab row) ──────
-// Popover listing every module in order: drag rows to reorder, toggle to
-// enable/disable. Persists to disabledFormats + pg_order and re-renders chips.
+// ── Preferences (gear in the workspace top bar) ──────
+// Popover for appearance (theme/font size) and module order/visibility.
+// Modules persist to disabledFormats + pg_order and re-render chips.
 const GEAR_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
   '<path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 0 0-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 0 0-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 0 0-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 0 0-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 0 0 1.066-2.573c-.94-1.543.826-3.31 2.37-2.37 1 .608 2.296.07 2.572-1.065z"/>' +
   '<circle cx="12" cy="12" r="3"/></svg>';
 
-function buildSettings(): void {
+function buildSettings(fontBtn: HTMLButtonElement): void {
   settingsBtn = document.createElement('button');
-  settingsBtn.className = 'fv-pg-chip fv-pg-settings-btn';
+  settingsBtn.className = 'fv-btn fv-pg-settings-btn';
   settingsBtn.innerHTML = GEAR_SVG;
-  settingsBtn.title = t('功能管理', 'Manage modules');
-  settingsBtn.setAttribute('aria-label', t('功能管理', 'Manage modules'));
+  settingsBtn.title = t('设置', 'Settings');
+  settingsBtn.setAttribute('aria-label', t('设置', 'Settings'));
   settingsBtn.setAttribute('aria-haspopup', 'true');
   settingsBtn.setAttribute('aria-expanded', 'false');
   settingsBtn.addEventListener('click', (e) => {
@@ -202,9 +223,71 @@ function buildSettings(): void {
   settingsPanel = document.createElement('div');
   settingsPanel.className = 'fv-pg-settings';
   settingsPanel.style.display = 'none';
+
+  // Appearance: theme + font size, mirroring the quick toolbar controls.
+  const appearance = document.createElement('div');
+  appearance.className = 'fv-pg-settings-appearance';
+  const appearanceHead = document.createElement('div');
+  appearanceHead.className = 'fv-pg-settings-head';
+  appearanceHead.textContent = t('外观', 'Appearance');
+  appearance.appendChild(appearanceHead);
+
+  const themeButtons = new Map<Theme, HTMLButtonElement>();
+  const themeRow = document.createElement('div');
+  themeRow.className = 'fv-pg-settings-setting';
+  const themeName = document.createElement('span');
+  themeName.className = 'fv-pg-settings-setting-label';
+  themeName.textContent = t('主题', 'Theme');
+  const themeGroup = document.createElement('div');
+  themeGroup.className = 'fv-md-modes';
+  themeGroup.setAttribute('role', 'group');
+  themeGroup.setAttribute('aria-label', t('主题', 'Theme'));
+  THEMES.forEach((theme) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'fv-md-mode';
+    btn.textContent = themeLabel(theme);
+    btn.setAttribute('aria-pressed', 'false');
+    btn.addEventListener('click', () => {
+      applyTheme(theme);
+      syncAppearance();
+    });
+    themeButtons.set(theme, btn);
+    themeGroup.appendChild(btn);
+  });
+  themeRow.append(themeName, themeGroup);
+  appearance.appendChild(themeRow);
+
+  const fontButtons = new Map<FontSize, HTMLButtonElement>();
+  const fontRow = document.createElement('div');
+  fontRow.className = 'fv-pg-settings-setting';
+  const fontName = document.createElement('span');
+  fontName.className = 'fv-pg-settings-setting-label';
+  fontName.textContent = t('字号', 'Font size');
+  const fontGroup = document.createElement('div');
+  fontGroup.className = 'fv-md-modes';
+  fontGroup.setAttribute('role', 'group');
+  fontGroup.setAttribute('aria-label', t('字号', 'Font size'));
+  FONT_SIZES.forEach((size) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'fv-md-mode';
+    btn.textContent = fontSizeLabel(size);
+    btn.setAttribute('aria-pressed', 'false');
+    btn.addEventListener('click', () => {
+      applyFontSize(size);
+      syncAppearance();
+    });
+    fontButtons.set(size, btn);
+    fontGroup.appendChild(btn);
+  });
+  fontRow.append(fontName, fontGroup);
+  appearance.appendChild(fontRow);
+  settingsPanel.appendChild(appearance);
+
   const head = document.createElement('div');
   head.className = 'fv-pg-settings-head';
-  head.textContent = t('拖动排序 · 点击开关', 'Drag to reorder · toggle on/off');
+  head.textContent = t('模块 · 拖动排序 / 点击开关', 'Modules · drag to reorder / toggle');
   settingsPanel.appendChild(head);
   const list = document.createElement('div');
   list.className = 'fv-pg-settings-list';
@@ -212,11 +295,40 @@ function buildSettings(): void {
   wireSettingsList(list);
   const foot = document.createElement('div');
   foot.className = 'fv-pg-settings-foot';
-  foot.textContent = t(
+  const pinHint = document.createElement('div');
+  pinHint.textContent = t(
     '把扩展固定到工具栏，下次一键打开。',
     'Pin the extension to your toolbar for quick access next time.',
   );
+  const sourceLink = document.createElement('a');
+  sourceLink.className = 'fv-pg-settings-link';
+  sourceLink.href = 'https://github.com/777vv/plain-view';
+  sourceLink.target = '_blank';
+  sourceLink.rel = 'noopener noreferrer';
+  sourceLink.textContent = t('查看源码', 'View source');
+  foot.append(pinHint, sourceLink);
   settingsPanel.appendChild(foot);
+
+  function syncAppearance(): void {
+    const currentTheme = getStoredTheme();
+    themeButtons.forEach((btn, theme) => {
+      const selected = theme === currentTheme;
+      btn.classList.toggle('active', selected);
+      btn.setAttribute('aria-pressed', String(selected));
+    });
+    const currentFont = getStoredFontSize();
+    fontButtons.forEach((btn, size) => {
+      const selected = size === currentFont;
+      btn.classList.toggle('active', selected);
+      btn.setAttribute('aria-pressed', String(selected));
+    });
+    fontBtn.dataset.tip = fontSizeTip(currentFont);
+    fontBtn.setAttribute('aria-label', fontSizeTip(currentFont));
+  }
+
+  refreshSettingsAppearance = syncAppearance;
+  syncAppearance();
+
   document.body.appendChild(settingsPanel);
 
   // Close on outside click (the gear stops propagation, so it toggles instead).
@@ -240,6 +352,7 @@ function toggleSettings(): void {
 
 function openSettings(): void {
   if (!settingsPanel || !settingsBtn) return;
+  refreshSettingsAppearance?.();
   renderSettingsList();
   const r = settingsBtn.getBoundingClientRect();
   settingsPanel.style.top = `${r.bottom + 6}px`;
@@ -249,7 +362,7 @@ function openSettings(): void {
   void settingsPanel.offsetWidth; // restart the entrance animation
   settingsPanel.classList.add('fv-overlay-in');
   settingsBtn.setAttribute('aria-expanded', 'true');
-  settingsPanel.querySelector<HTMLInputElement>('.fv-pg-settings-list input')?.focus({ preventScroll: true });
+  settingsPanel.querySelector<HTMLElement>('.fv-pg-settings-appearance button')?.focus({ preventScroll: true });
 }
 
 function closeSettings(): void {
@@ -366,6 +479,22 @@ async function persistFeatures(): Promise<void> {
 
   await loadFeatures();
 
+  // Quick-open links from the popup carry ?mode=<module>. Apply the valid
+  // request once, then clean the URL so later mode switches keep their own state.
+  let deepLinkedMode = false;
+  const requestedMode = new URLSearchParams(location.search).get('mode');
+  if (requestedMode) {
+    if (isModuleKey(requestedMode) && enabledFeatures.has(requestedMode)) {
+      currentMode = requestedMode;
+      state.mode = currentMode;
+      deepLinkedMode = true;
+    }
+    const rest = new URLSearchParams(location.search);
+    rest.delete('mode');
+    const query = rest.toString();
+    history.replaceState(null, '', location.pathname + (query ? `?${query}` : '') + location.hash);
+  }
+
   // Default to first enabled feature if saved mode is disabled
   if (!enabledFeatures.has(currentMode as string)) {
     currentMode = ALL_LABELS.find((l) => enabledFeatures.has(l.key))?.key ?? 'json';
@@ -406,6 +535,8 @@ async function persistFeatures(): Promise<void> {
   }
 
   runFormat();
+  updateCopyBtnState();
+  if (deepLinkedMode) scheduleSave();
 })();
 
 // Rebuild chips when the popup toggles features
@@ -458,7 +589,6 @@ const ICONS = {
   check:    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 8 6 11 13 4"/></svg>',
   clear:    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h10"/><path d="M5 5V3a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/><path d="M5 5l1 9a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1l1-9"/></svg>',
   fontSize: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14 L8 3 L13 14"/><line x1="5" y1="10" x2="11" y2="10"/></svg>',
-  repo:     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11 8v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h4"/><polyline points="9 3 13 3 13 7"/><line x1="13" y1="3" x2="7" y2="9"/></svg>',
   maximize: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3"/></svg>',
   minimize: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v3H3M10 3v3h3M6 13v-3H3M10 13v-3h3"/></svg>',
 };
@@ -562,75 +692,6 @@ function build(): void {
   const right = document.createElement('div');
   right.className = 'fv-toolbar-right';
 
-  copyBtn = iconBtn(ICONS.copy,  t('复制结果', 'Copy result'));
-  copyBtn.addEventListener('click', () => {
-    // memo mode: copy the active memo's content directly.
-    const txt = currentMode === 'memo' ? (currentMemo()?.content ?? null)
-      : currentMode === 'markdown' ? (currentMd()?.content ?? null)
-      : currentOutputText();
-    if (txt == null || txt === '') return;
-    copyText(txt).then(() => {
-      const orig = copyBtn.innerHTML;
-      copyBtn.innerHTML = ICONS.check;
-      setTimeout(() => { copyBtn.innerHTML = orig; }, 1200);
-    });
-  });
-
-  clearBtn = iconBtn(ICONS.clear, t('清空当前内容', 'Clear current content'));
-  clearBtn.addEventListener('click', async () => {
-    // Confirm before clearing — the action is destructive and the saved draft
-    // is overwritten on the next debounced flush, so it can't be undone.
-    const msg = currentMode === 'memo'
-      ? t('确定清空当前备忘录的标题和内容吗?', 'Clear this memo\'s title and content?')
-      : currentMode === 'markdown'
-        ? t('确定清空当前文档的标题和内容吗?', 'Clear this document\'s title and content?')
-        : currentMode === 'diff'
-          ? t('确定清空两侧对比文本吗?', 'Clear both sides of the comparison?')
-          : t('确定清空当前输入内容吗?', 'Clear the current input?');
-    if (!(await confirmDialog(msg, {
-      confirmText: t('清空', 'Clear'),
-      danger: true,
-    }))) return;
-    if (currentMode === 'memo') {
-      const f = currentMemo();
-      if (f && memoTitleEl && memoBodyEl) {
-        memoTitleEl.value = '';
-        memoBodyEl.value = '';
-        f.title = '';
-        f.content = '';
-        renderMemoList();
-      }
-      saveMemo();
-    } else if (currentMode === 'markdown') {
-      const f = currentMd();
-      if (f && mdTitleEl && mdEditEl) {
-        mdTitleEl.value = '';
-        mdEditEl.value = '';
-        f.title = '';
-        f.content = '';
-        renderMdList();
-        renderMdPreview();
-      }
-      saveMd();
-    } else if (currentMode === 'diff') {
-      diffLeft.value  = '';
-      diffRight.value = '';
-      state.diffLeft  = '';
-      state.diffRight = '';
-      if (diffRefresh) diffRefresh();
-    } else {
-      input.value = '';
-      if (state.inputs) state.inputs[currentMode as SingleMode] = '';
-      // Rebuild the line-number gutter so stale row numbers are cleared
-      // (syncInput also re-collapses the textarea height for the empty input).
-      if (refreshInputGutter) refreshInputGutter();
-      runFormat();
-      input.focus();
-    }
-    scheduleSave();
-    updateCopyBtnState();
-  });
-
   const fontBtn  = iconBtn(ICONS.fontSize, fontSizeTip(getStoredFontSize()));
   fontBtn.addEventListener('click', () => {
     const next = cycleFontSize();
@@ -638,31 +699,30 @@ function build(): void {
     fontBtn.setAttribute('aria-label', fontSizeTip(next));
   });
 
-  const repoBtn  = iconBtn(ICONS.repo, t('查看源码', 'View source'));
-  repoBtn.addEventListener('click', () => {
-    window.open('https://github.com/777vv/plain-view', '_blank', 'noopener,noreferrer');
-  });
-
-  const divider = document.createElement('div');
-  divider.className = 'fv-divider';
-
-  right.append(copyBtn, clearBtn, divider, fontBtn, divider.cloneNode() as HTMLElement, repoBtn);
-
-  toolbar.append(left, right);
-  document.body.append(toolbar);
-
-  // ── Chips row ───────────────────────────────────────────────
-  // The bar holds a scrollable track of module tabs with the settings gear as
-  // a sibling, so the gear stays pinned at the far right instead of scrolling.
+  // Module tabs live in the same bar as the workspace actions. The source link
+  // moved into the settings popover, next to the pin hint.
   chips = document.createElement('div');
   chips.className = 'fv-pg-chips';
   chipsTrack = document.createElement('div');
   chipsTrack.className = 'fv-pg-chips-track';
-  chips.appendChild(chipsTrack);
-  buildSettings();            // creates the gear (settingsBtn) + popover
-  chips.appendChild(settingsBtn!);
-  document.body.append(chips);
+  moduleSelect = document.createElement('select');
+  moduleSelect.className = 'fv-pg-module-select';
+  moduleSelect.setAttribute('aria-label', t('切换模块', 'Switch module'));
+  moduleSelect.addEventListener('change', () => {
+    if (moduleSelect) switchMode(moduleSelect.value as Mode);
+  });
+  chips.append(chipsTrack, moduleSelect);
+  left.appendChild(chips);
+
+  buildSettings(fontBtn);     // creates the gear (settingsBtn) + popover
+  const divider = document.createElement('div');
+  divider.className = 'fv-divider';
+  right.append(fontBtn, divider, settingsBtn!);
+
+  toolbar.append(left, right);
+  document.body.append(toolbar);
   renderChips();
+  window.addEventListener('resize', syncModuleNav);
 
   // ── Split: input pane | output pane ─────────────────────────
   split = document.createElement('div');
@@ -674,6 +734,7 @@ function build(): void {
   const inputHeader = document.createElement('div');
   inputHeader.className = 'fv-pg-pane-header';
   const inputTitle = document.createElement('span');
+  inputTitle.className = 'fv-pg-pane-title';
   inputTitle.textContent = t('输入', 'Input');
   inputHeader.appendChild(inputTitle);
 
@@ -681,9 +742,10 @@ function build(): void {
   headerSpacer.style.cssText = 'flex:1;';
   inputHeader.appendChild(headerSpacer);
 
-  // Maximize / restore button.
+  // Clear belongs to the input pane; maximize is shared by both panes.
+  const inputClearBtn = createClearActionBtn();
+  inputHeader.appendChild(inputClearBtn);
   const inputMaxBtn = iconBtn(ICONS.maximize, t('全屏', 'Maximize'));
-  inputMaxBtn.style.padding = '2px 6px';
   inputHeader.appendChild(inputMaxBtn);
 
   // Gutter + textarea scroll together in a shared container so wrapping
@@ -830,11 +892,17 @@ function build(): void {
   outputPane.className = 'fv-pg-pane';
   outputHeader = document.createElement('div');
   outputHeader.className = 'fv-pg-pane-header';
-  outputHeader.textContent = t('结果', 'Result');
-
+  const outputTitle = document.createElement('span');
+  outputTitle.className = 'fv-pg-pane-title';
+  outputTitle.textContent = t('结果', 'Result');
+  outputHeaderMain = document.createElement('span');
+  outputHeaderMain.className = 'fv-pg-pane-main';
+  const outputActions = document.createElement('span');
+  outputActions.className = 'fv-pg-pane-actions';
+  const outputCopyBtn = createCopyActionBtn();
   const outputMaxBtn = iconBtn(ICONS.maximize, t('全屏', 'Maximize'));
-  outputMaxBtn.style.cssText = 'padding:2px 6px;margin-left:auto;';
-  outputHeader.appendChild(outputMaxBtn);
+  outputActions.append(outputCopyBtn, outputMaxBtn);
+  outputHeader.append(outputTitle, outputHeaderMain, outputActions);
 
   output = document.createElement('div');
   output.className = 'fv-pg-output';
@@ -845,8 +913,13 @@ function build(): void {
   const paneDivider = document.createElement('div');
   paneDivider.className = 'fv-pg-divider';
 
-  // Restore the saved split ratio (default 50/50).
-  let splitRatio = typeof state.splitRatio === 'number' ? state.splitRatio : 0.5;
+  const splitRatioFor = (mode: Mode): number => {
+    const saved = state.splitByMode?.[mode];
+    if (typeof saved === 'number') return saved;
+    if (typeof state.splitRatio === 'number') return state.splitRatio; // legacy global preference
+    return defaultSplitRatio(mode);
+  };
+  let splitRatio = splitRatioFor(currentMode);
   // B12: below 900px the layout stacks vertically via a media query with
   // !important; in that range we leave gridTemplateColumns alone so the
   // stacked rows take over.
@@ -858,10 +931,22 @@ function build(): void {
     split.style.gridTemplateColumns =
       `${(clamped * 100).toFixed(2)}% 6px ${((1 - clamped) * 100).toFixed(2)}%`;
   }
+  applySplitForCurrentMode = () => {
+    splitRatio = splitRatioFor(currentMode);
+    applySplitRatio();
+  };
   applySplitRatio();
   // Re-apply when crossing the breakpoint so widening the window restores
   // the saved ratio instead of staying stacked.
   window.addEventListener('resize', applySplitRatio);
+  paneDivider.title = t('拖动调整比例，双击恢复默认', 'Drag to resize, double-click to reset');
+  paneDivider.addEventListener('dblclick', () => {
+    if (isNarrow()) return;
+    splitRatio = defaultSplitRatio(currentMode);
+    applySplitRatio();
+    state.splitByMode = { ...(state.splitByMode ?? {}), [currentMode]: splitRatio };
+    scheduleSave();
+  });
 
   let dragging = false;
   paneDivider.addEventListener('mousedown', (e) => {
@@ -882,13 +967,12 @@ function build(): void {
     dragging = false;
     document.body.style.cursor = '';
     document.body.style.userSelect = '';
-    state.splitRatio = splitRatio;
+    state.splitByMode = { ...(state.splitByMode ?? {}), [currentMode]: splitRatio };
     scheduleSave();
   });
 
   split.append(inputPane, paneDivider, outputPane);
   document.body.append(split);
-  attachTextareaHighlight(input);
 
   // ── B1: full-pane drop zone for file import ──────────────────
   // A semi-transparent overlay announces "drop to import" while a file is
@@ -998,16 +1082,11 @@ function build(): void {
 }
 
 function setOutputHeader(content: Node | null, stats?: { lines: number; chars: number }): void {
+  if (!outputHeaderMain) return;
   if (content !== null) {
-    // Replace header with provided content (e.g. sub-chips)
-    outputHeader.textContent = '';
-    outputHeader.appendChild(content);
-  } else {
-    // Reset to default title — only if children aren't already sub-chips
-    // (don't overwrite sub-chips when stats-only update fires)
-    if (outputHeader.children.length === 0) {
-      outputHeader.textContent = t('结果', 'Result');
-    }
+    // Module controls live in the middle slot so the title and the persistent
+    // copy/maximize actions survive every render.
+    outputHeaderMain.replaceChildren(content);
   }
 
   let statsEl = outputHeader.querySelector<HTMLElement>('.fv-pg-stats');
@@ -1018,18 +1097,19 @@ function setOutputHeader(content: Node | null, stats?: { lines: number; chars: n
     statsEl.className = 'fv-pg-stats';
     statsEl.style.cssText = 'margin-left:auto;font-size:10px;font-weight:400;color:var(--fv-text-muted);text-transform:none;letter-spacing:0;';
     statsEl.textContent = `${stats.lines} ${t('行', 'lines')} · ${stats.chars} ${t('字符', 'chars')}`;
-    outputHeader.appendChild(statsEl);
+    outputHeaderMain.appendChild(statsEl);
   }
 }
 
 function resetOutputHeader(): void {
-  outputHeader.textContent = t('结果', 'Result');
+  outputHeaderMain?.replaceChildren();
 }
 
 function updateChips(): void {
   chips.querySelectorAll<HTMLElement>('.fv-pg-chip[data-mode]').forEach((c) => {
     c.classList.toggle('active', c.dataset.mode === currentMode);
   });
+  if (moduleSelect) moduleSelect.value = currentMode;
 }
 
 // Switch to a new mode: persist it, swap the input textarea's contents to the
@@ -1059,6 +1139,7 @@ function switchMode(mode: Mode): void {
   }
   applyPlaceholder();
   scheduleSave();
+  applySplitForCurrentMode?.();
   updateChips();
   runFormat();
   updateCopyBtnState();
@@ -1077,10 +1158,100 @@ let trAbort: AbortController | null = null;
 
 function currentOutputText(): string | null { return lastResultText; }
 
+// ── Context actions ─────────────────────────────────────────
+// Copy and clear live next to what they act on. The same request is wired to
+// the input/output pane headers (single-input modules), the document bars
+// (Markdown, Memo) and the diff bar, so the visible button always identifies
+// its target.
+function currentCopyText(): string | null {
+  if (currentMode === 'memo') return currentMemo()?.content ?? null;
+  if (currentMode === 'markdown') return currentMd()?.content ?? null;
+  if (currentMode === 'diff') return null;
+  return currentOutputText();
+}
+
+function copyCurrent(btn: HTMLButtonElement): void {
+  const txt = currentCopyText();
+  if (txt == null || txt === '') return;
+  copyText(txt).then(() => {
+    const orig = btn.innerHTML;
+    btn.innerHTML = ICONS.check;
+    setTimeout(() => { btn.innerHTML = orig; }, 1200);
+  });
+}
+
+async function clearCurrent(): Promise<void> {
+  const msg = currentMode === 'memo'
+    ? t('确定清空当前备忘录的标题和内容吗?', 'Clear this memo\'s title and content?')
+    : currentMode === 'markdown'
+      ? t('确定清空当前文档的标题和内容吗?', 'Clear this document\'s title and content?')
+      : currentMode === 'diff'
+        ? t('确定清空两侧对比文本吗?', 'Clear both sides of the comparison?')
+        : t('确定清空当前输入内容吗?', 'Clear the current input?');
+  if (!(await confirmDialog(msg, {
+    confirmText: t('清空', 'Clear'),
+    danger: true,
+  }))) return;
+
+  if (currentMode === 'memo') {
+    const f = currentMemo();
+    if (f && memoTitleEl && memoBodyEl) {
+      memoTitleEl.value = '';
+      memoBodyEl.value = '';
+      f.title = '';
+      f.content = '';
+      renderMemoList();
+    }
+    saveMemo();
+  } else if (currentMode === 'markdown') {
+    const f = currentMd();
+    if (f && mdTitleEl && mdEditEl) {
+      mdTitleEl.value = '';
+      mdEditEl.value = '';
+      f.title = '';
+      f.content = '';
+      renderMdList();
+      renderMdPreview();
+    }
+    saveMd();
+  } else if (currentMode === 'diff') {
+    diffLeft.value = '';
+    diffRight.value = '';
+    state.diffLeft = '';
+    state.diffRight = '';
+    if (diffRefresh) diffRefresh();
+  } else {
+    input.value = '';
+    if (state.inputs) state.inputs[currentMode as SingleMode] = '';
+    // Rebuild the line-number gutter so stale row numbers are cleared
+    // (syncInput also re-collapses the textarea height for the empty input).
+    if (refreshInputGutter) refreshInputGutter();
+    runFormat();
+    input.focus();
+  }
+  scheduleSave();
+  updateCopyBtnState();
+}
+
+function createCopyActionBtn(): HTMLButtonElement {
+  const b = iconBtn(ICONS.copy, t('复制结果', 'Copy result'));
+  b.classList.add('fv-pg-action-copy');
+  b.addEventListener('click', () => copyCurrent(b));
+  copyButtons.push(b);
+  return b;
+}
+
+function createClearActionBtn(): HTMLButtonElement {
+  const b = iconBtn(ICONS.clear, t('清空输入', 'Clear input'));
+  b.classList.add('fv-pg-action-clear');
+  b.addEventListener('click', () => { void clearCurrent(); });
+  clearButtons.push(b);
+  return b;
+}
+
 // Enable/disable copy + clear based on whether there is anything to act on in
 // the current mode. Called after every mode switch, format run and text input.
 function updateCopyBtnState(): void {
-  if (!copyBtn) return;
   let hasContent: boolean;
   let hasClearable: boolean;
   if (currentMode === 'memo') {
@@ -1096,23 +1267,46 @@ function updateCopyBtnState(): void {
     hasContent = lastResultText != null && lastResultText !== '';
     hasClearable = input.value !== '';
   }
-  copyBtn.disabled = !hasContent;
-  const copyTip = hasContent ? t('复制结果', 'Copy result') : t('无内容可复制', 'Nothing to copy');
-  copyBtn.dataset.tip = copyTip;
-  copyBtn.setAttribute('aria-label', copyTip);
-  if (clearBtn) {
-    clearBtn.disabled = !hasClearable;
-    const clearTip = hasClearable ? t('清空当前内容', 'Clear current content') : t('无内容可清空', 'Nothing to clear');
-    clearBtn.dataset.tip = clearTip;
-    clearBtn.setAttribute('aria-label', clearTip);
+
+  const copyTip = !hasContent
+    ? t('无内容可复制', 'Nothing to copy')
+    : currentMode === 'memo'
+      ? t('复制备忘录内容', 'Copy memo content')
+      : currentMode === 'markdown'
+        ? t('复制文档内容', 'Copy document content')
+        : t('复制结果', 'Copy result');
+  const clearTip = !hasClearable
+    ? t('无内容可清空', 'Nothing to clear')
+    : currentMode === 'memo'
+      ? t('清空备忘录', 'Clear memo')
+      : currentMode === 'markdown'
+        ? t('清空文档', 'Clear document')
+        : currentMode === 'diff'
+          ? t('清空两侧对比', 'Clear comparison')
+          : t('清空输入', 'Clear input');
+
+  for (const b of copyButtons) {
+    b.disabled = !hasContent;
+    b.dataset.tip = copyTip;
+    b.setAttribute('aria-label', copyTip);
+  }
+  for (const b of clearButtons) {
+    b.disabled = !hasClearable;
+    b.dataset.tip = clearTip;
+    b.setAttribute('aria-label', clearTip);
   }
 }
 
 function runFormat(skipExpensive?: boolean): void {
+  const shellMode = currentMode === 'diff' || currentMode === 'memo' || currentMode === 'markdown';
   toggleDiffShell(currentMode === 'diff');
   toggleMemoShell(currentMode === 'memo');
   toggleMdShell(currentMode === 'markdown');
-  if (currentMode === 'diff' || currentMode === 'memo' || currentMode === 'markdown') return;
+  // The three toggles all touch the split's display so they can be called in
+  // any order; the last one used to re-show the split behind memo/diff. Set the
+  // final visibility explicitly so hidden panes are not keyboard-focusable.
+  split.style.display = shellMode ? 'none' : '';
+  if (shellMode) return;
 
   const raw = input.value;
   lastResultText = null;
@@ -1279,25 +1473,6 @@ function renderJson(raw: string): void {
     });
     picker.appendChild(b);
   });
-
-  // Copy button pushed to the right side of the sub-chip row
-  const spacer = document.createElement('div');
-  spacer.style.cssText = 'flex:1;';
-  picker.appendChild(spacer);
-
-  const cpBtn = document.createElement('button');
-  cpBtn.className = 'fv-pg-subchip fv-pg-copy-btn';
-  cpBtn.textContent = t('复制', 'Copy');
-  cpBtn.addEventListener('click', () => {
-    const txt = lastResultText;
-    if (txt == null) return;
-    copyText(txt).then(() => {
-      const orig = cpBtn.textContent;
-      cpBtn.textContent = '✓';
-      setTimeout(() => { cpBtn.textContent = orig; }, 1200);
-    });
-  });
-  picker.appendChild(cpBtn);
 
   setOutputHeader(picker);
 
@@ -1839,6 +2014,8 @@ function buildDiffShell(): void {
   diffRefresh = refresh;
 
   diffShell.appendChild(root);
+  // Diff has no single result to copy; clear belongs with the two inputs.
+  root.querySelector('.fv-diff-bar')?.appendChild(createClearActionBtn());
   document.body.append(diffShell);
 
   // Debounce rebuild on input
@@ -2341,7 +2518,7 @@ function buildMemoShell(): void {
     saveMemo();
   });
   memoTitleEl = titleInput;
-  titleBar.append(editorIcon, titleInput);
+  titleBar.append(editorIcon, titleInput, createCopyActionBtn(), createClearActionBtn());
 
   const bodyTa = document.createElement('textarea');
   bodyTa.className = 'fv-memo-body';
@@ -2373,7 +2550,6 @@ function buildMemoShell(): void {
   body.append(sidebar, divider, editor);
   memoShell.appendChild(body);
   document.body.appendChild(memoShell);
-  attachTextareaHighlight(bodyTa);
 
   // ── Sidebar collapse/expand toggle ──────────────────────────
   // The sidebar width is transitioned via CSS (.fv-memo-sidebar.collapsed),
@@ -2799,7 +2975,7 @@ function buildMdShell(): void {
   mdTitleEl.className = 'fv-memo-title';
   mdTitleEl.placeholder = t('文档标题…', 'Document title…');
   mdTitleEl.addEventListener('input', () => { flushEditorToMd(); renderMdList(); saveMd(); });
-  titleBar.appendChild(mdTitleEl);
+  titleBar.append(mdTitleEl, createCopyActionBtn(), createClearActionBtn());
   editor.appendChild(titleBar);
 
   // Workspace: textarea (edit) + preview, visibility driven by data-mode.
